@@ -159,6 +159,7 @@ export function prepareRolling(m, index, revision = m.state.revision, canary = f
     JSON.stringify([
       'rolling-v1',
       canary,
+      m.studio,
       windowEnd(m),
       revision,
       m.root,
@@ -183,6 +184,8 @@ export function prepareRolling(m, index, revision = m.state.revision, canary = f
   }
   const preview = {
     canary,
+    editApproval: !canary && m.studio?.['auto-approve'] && m.studio?.['auto-review']
+      ? fingerprint('allow-clean-edits:' + token) : undefined,
     ...approvalInfo(m, amount),
     token,
     project: m.project.name,

@@ -1966,7 +1966,67 @@ test('simple budget · live MCP can draft but cannot launch or overwrite a runni
   m.close();
 });
 
-import { rollingCLI } from '../src/automation.mjs';
+import { rollingCLI, applyCLI } from '../src/automation.mjs';
+import { studioDefaults } from '../src/studio-defaults.mjs';
+
+test('studio defaults · private preferences survive reopening and cannot enable unreviewed writes', (t) => {
+  const home = setup(t);
+  assert.ok(Object.values(studioDefaults(undefined,home)).every((v)=>!v));
+  const prefs = studioDefaults('skip-trial,auto-review,saved-keys',home);
+  assert.throws(()=>studioDefaults('auto-approve', home), /requires/);
+  assert.throws(()=>studioDefaults('spend', home), /Choose/);
+  assert.deepEqual(studioDefaults(undefined,home),prefs);
+  assert.equal(studioDefaults('none',home)['auto-review'],false);
+});
+
+test('studio defaults · saved keys are read-only and opt-in for CLI previews', (t) => {
+  const root = setup(t, {providers:{default:{...local,keyEnv:'SWARM_KEY_TEST'}},tasks:jobs});
+  let calls = 0;
+  const credentials = {read(){ calls++; return 'test-only'; }};
+  for(const active of [false,true]) {
+    const m = new Manager(root,{env:{},inspect:true,credentials,studio:{'saved-keys':active}});
+    assert.equal(calls, Number(active));
+    assert.equal(m.credentials,undefined);
+    assert.equal(m.keys.get('default'),active?'test-only':'');
+    m.close();
+  }
+});
+
+const auto = {worker,studio:{'auto-review':true,'auto-approve':true,'skip-trial':true}};
+test('studio defaults · spend approval alone leaves proposals for exact local apply', async t=>{
+  const root = setup(t);
+  const p = await rollingCLI(root,auto);
+  assert.ok(p.editApproval);
+  assert.deepEqual(p.assignments[0].reviewerIds,['studio-review']);
+  const result = await rollingCLI(root,auto,p.token);
+  assert.equal(result.applied,false);
+  assert.equal(result.counts.review,2);
+  const proposal = applyCLI(root,auto,'a');
+  assert.deepEqual(proposal.files,['src/a.js']);
+  assert.throws(()=>applyCLI(root,auto,'b',proposal.token),/exact/);
+  assert.equal(readFileSync(join(root,'src/a.js'),'utf8'),text);
+  assert.equal(applyCLI(root,auto,'a',proposal.token).tasks[0].status,'applied');
+  const other = applyCLI(root,auto,'b');
+  writeFileSync(join(root,'src/b.js'),text+'// changed');
+  assert.throws(()=>applyCLI(root,auto,'b',other.token),/changed/i);
+});
+test('studio defaults · clean edits need a separate matching envelope and never run on trials',async t=>{
+  const root = setup(t);
+  assert.equal((await rollingCLI(root,{...auto,canary:true})).editApproval,undefined);
+  const p = await rollingCLI(root,auto);
+  await assert.rejects(rollingCLI(root,{...auto,editApproval:p.token},p.token),/clean edits/);
+  const result = await rollingCLI(root,{...auto,editApproval:p.editApproval},p.token);
+  assert.equal(result.counts.applied,2);
+  assert.match(readFileSync(join(root,'src/a.js'),'utf8'), /"new"/);
+});
+test('studio defaults · reviewer veto leaves the queue untouched',async t=>{
+  const root = setup(t);
+  const opts = {...auto,worker:async (_,body)=>simulate(body,'changes')};
+  const p = await rollingCLI(root,opts);
+  const result = await rollingCLI(root,{...opts,editApproval:p.editApproval},p.token);
+  assert.equal(result.applied,false);
+  assert.equal(readFileSync(join(root,'src/a.js'),'utf8'),text);
+});
 import { scaleBenchmark } from '../src/scale.mjs';
 
 function rollingFixture(t, n, config = {}) {

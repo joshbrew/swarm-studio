@@ -27,7 +27,8 @@ import { buildIndex } from './context.mjs';
 import { estimateJob } from './manager.mjs';
 import { check, readScope } from './proposals.mjs';
 
-import { rollingCLI } from './automation.mjs';
+import { rollingCLI, applyCLI } from './automation.mjs';
+import { studioDefaults, withStudioReview } from './studio-defaults.mjs';
 import { hostDrill } from './host-drill.mjs';
 import { workerHost } from './hosts.mjs';
 import { interview } from './intent.mjs';
@@ -53,6 +54,9 @@ export function main(args = process.argv.slice(2)) {
     options: {
       'confirm-usd': { type: 'string' },
       canary: { type: 'boolean' },
+      run: { type: 'boolean' },
+      apply: { type: 'string' },
+      'approve-edits': { type: 'string' },
       'stop-all': { type: 'boolean' },
       endurance: { type: 'boolean' },
       completion: { type: 'boolean' },
@@ -126,6 +130,9 @@ export function main(args = process.argv.slice(2)) {
   }
   if (v.help)
     return console.log(
+      'Studio defaults: --defaults | --set-defaults none|skip-trial,auto-review,auto-approve,saved-keys\n' +
+      'Preview: PROJECT --run [--approve TOKEN --confirm-usd AMOUNT [--approve-edits EDIT_TOKEN]]\n' +
+      'Local edits: PROJECT --apply TASK [--approve TOKEN]\n\n' +
       'Start here\n  swarm-studio --instructions     Assistant workflow\n  swarm-studio --guide [section]   List sections or read one\n  swarm-studio --paths            Locate the bundled examples and schema\n  swarm-studio --install-skill    Add the optional Codex skill\n  swarm-studio . --onboard        Inspect the current project\n  swarm-studio . --rehearse       Check the plan locally\n  swarm-studio . --open           Open the console\n\n' +
         'swarm-studio [--version] [--host-drill alias1,alias2] [--onboard | --summary | --history | --manifest BATCH] [--pin HASH] [--completion | --canary [--approve TOKEN] [--confirm-usd AMOUNT] | --stop-all | --billing FILE | --replan | --endurance | --stress | --scale | --rolling [--approve TOKEN] | --rolling-status | --pause-rolling] [--department ID with --set-budget USD] [--offline] [--readiness | --symbol NAME | --simulate USD,USD | --presets | --project-benchmark | --new-file PATH [--approve TOKEN]] [--doctor | --benchmark | --migrate [--approve TOKEN] | --rollback-migration [--approve TOKEN] | --audit BATCH [--approve TOKEN]] [--port NUMBER] [--budget-file PATH] [--set-budget USD] [--git] [--record] [--architecture | --optimize | --recipes | --diagnose | --brief | --headless id,id [--approve TOKEN] | --replay ID] [--bundle FILE | --restore-bundle FILE] [--checks trusted.json] [project ...] [--workspace file.json] [--monthly USD] [--env-file path] [--init | --check | --rehearse | --next | --health | --forecast | --mcp [--allow-queue] | --handoff | --report | --reruns | --stats | --template | --reviews [--task id] | --open]',
     );
@@ -147,6 +154,8 @@ export function main(args = process.argv.slice(2)) {
   check(
     [
       v.rolling,
+      v.run,
+      v.apply,
       v.canary,
       v['pause-rolling'],
       v['rolling-status'],
@@ -206,6 +215,7 @@ export function main(args = process.argv.slice(2)) {
   check(!v['allow-queue'] || v.mcp, 'Use --allow-queue with --mcp.');
   check(
     v.approve === undefined ||
+      v.run || v.apply ||
       v.canary ||
       v.rolling ||
       !!v.headless ||
@@ -213,8 +223,13 @@ export function main(args = process.argv.slice(2)) {
       v.migrate ||
       !!v.audit ||
       !!v['new-file'],
-    'Use --approve only with --headless, --migrate, --rollback-migration or --audit.',
+    'Use --approve with an operation that supports a preview.',
   );
+  check(v.apply === undefined || /^[\w-]{1,80}$/.test(v.apply), 'Specify a task ID for --apply.');
+  check(v['approve-edits'] === undefined || ((v.run || v.rolling) && v.approve && v['approve-edits']),
+    'Use --approve-edits with an approved rolling run.');
+  const studio = studioDefaults();
+  const automation = {studio, credentials:studio['saved-keys'] ? credentialStore() : undefined};
   check(
     [v.billing, v.simulate, v.symbol, v['new-file']].every((x) => x !== ''),
     'Provide the required argument.',
@@ -259,14 +274,20 @@ export function main(args = process.argv.slice(2)) {
     return (v.stress ? stress() : scaleBenchmark())
       .then((x) => console.log(JSON.stringify(x)))
       .catch(fail);
-  if (v.rolling || v.canary) {
+  if (v.apply) {
+    check(roots.length === 1, 'Select one project for --apply.');
+    return console.log(JSON.stringify(applyCLI(roots[0], {env, monthly, studio, checks:v.checks}, v.apply, v.approve)));
+  }
+  if (v.rolling || v.canary || v.run) {
     check(roots.length === 1, 'Choose one rolling project. Use a shared file for separate projects.');
     return rollingCLI(
       roots[0],
       {
         env,
         monthly,
-        canary: v.canary,
+        ...automation,
+        canary: v.run ? !studio['skip-trial'] : !!v.canary,
+        editApproval: v['approve-edits'],
         confirmUSD: v['confirm-usd'],
         checks: v.checks,
         record: v.record,
@@ -379,7 +400,7 @@ export function main(args = process.argv.slice(2)) {
       .catch(fail);
   }
   if (v.brief) {
-    const { managers } = workspace(roots, { env, monthly, inspect: true });
+    const { managers } = workspace(roots, { studio, env, monthly, inspect: true });
     const batches = nextBatches(managers);
     return console.log(JSON.stringify(managers.map((m, i) => briefing(m, batches[i]))));
   }
@@ -388,7 +409,7 @@ export function main(args = process.argv.slice(2)) {
     const op = v.headless
       ? headless(
           roots[0],
-          { env, monthly, confirmUSD: v['confirm-usd'], checks: v.checks, record: v.record },
+          { ...automation, env, monthly, confirmUSD: v['confirm-usd'], checks: v.checks, record: v.record },
           v.headless.split(','),
           v.approve,
         )
@@ -427,7 +448,7 @@ export function main(args = process.argv.slice(2)) {
       ),
     );
   if (v.health || v.report || v.handoff || v.reruns) {
-    const { managers } = workspace(roots, { env, monthly, inspect: true, checks: v.checks });
+    const { managers } = workspace(roots, { ...(v.health ? automation : {studio}), env, monthly, inspect: true, checks: v.checks });
     const batches = v.handoff ? nextBatches(managers) : [];
     return console.log(
       JSON.stringify(
@@ -452,7 +473,7 @@ export function main(args = process.argv.slice(2)) {
     );
   }
   if (v.next || v.reviews) {
-    const { managers } = workspace(roots, { env, monthly, inspect: true });
+    const { managers } = workspace(roots, { studio, env, monthly, inspect: true });
     const result = v.next ? nextBatches(managers) : managers.map((m) => pendingReviews(m, v.task));
     if (v.task)
       check(
@@ -475,7 +496,7 @@ export function main(args = process.argv.slice(2)) {
           ) + '\n',
           { flag: 'wx' },
         );
-      const config = projectConfig(root);
+      const config = withStudioReview(projectConfig(root), studio);
       const { primary, profiles } = providerProfiles(config, env);
       if (v.init && !existsSync(join(root, 'src')))
         return { created: file, next: 'Set sources, then run --check.' };
@@ -552,6 +573,7 @@ export function main(args = process.argv.slice(2)) {
   server.listen(port, '127.0.0.1', () => {
     try {
       get = workspace(roots, {
+        studio,
         credentials: credentialStore(),
         monthly,
         env,
@@ -559,6 +581,7 @@ export function main(args = process.argv.slice(2)) {
         record: v.record,
         checks: v.checks,
       });
+      for (const m of get.managers) m.defaultsStore = studioDefaults;
     } catch (error) {
       server.close();
       return fail(error);

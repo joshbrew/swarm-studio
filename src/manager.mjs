@@ -1,4 +1,5 @@
 import { completion } from './completion.mjs';
+import { withStudioReview } from './studio-defaults.mjs';
 import {
   reviewSlots,
   observeQuality,
@@ -172,6 +173,7 @@ export class Manager {
       dir,
       key,
       credentials,
+      studio,
       worker = generate,
       catalog,
       config,
@@ -194,7 +196,8 @@ export class Manager {
     this.cache = new Map();
     this.lookups = new Map();
     this.mask = redactor(env, () => this.keys.values());
-    this.project = projectConfig(root, config);
+    this.studio = studio;
+    this.project = withStudioReview(projectConfig(root, config), studio);
     if (this.project.isolateWorkers) {
       this.checks ??= { timeout: 60000, scripts: [], inputs: [] };
       this.checkCount++;
@@ -256,16 +259,17 @@ export class Manager {
     bind(this.project, profiles, primary);
     this.profiles = [primary, ...[...profiles.values()].filter((p) => p !== primary)];
     this.keys = new Map(this.profiles.map((p) => [p.name, p.keyEnv ? env[p.keyEnv] || '' : '']));
-    this.credentials = !inspect && !this.offline ? credentials : undefined;
+    const keyReader = !this.offline && (!inspect || studio?.['saved-keys']) ? credentials : undefined;
+    this.credentials = inspect ? undefined : keyReader;
     this.keySources = new Map();
     this.environmentKeys = new Map(this.keys);
     this.savedKeys = new Set();
     for (const p of this.profiles) {
       if (!p.keyEnv) continue;
       if (this.keys.get(p.name)) this.keySources.set(p.name, 'environment');
-      if (this.credentials) {
+      if (keyReader) {
         try {
-          const stored = this.credentials.read(root, p);
+          const stored = keyReader.read(root, p);
           if (stored) {
             this.keys.set(p.name, stored);
             this.keySources.set(p.name, 'saved');
@@ -543,6 +547,8 @@ export class Manager {
       missingModels: this.missingModels(),
       hasKey: !!this.keys.get(this.primary.name),
       keyStorage: this.credentials?.label,
+      studio: this.studio,
+      defaults: this.defaultsStore?.(),
       keyStatus: this.profiles
         .filter((p) => p.keyEnv)
         .map((p) => ({
@@ -828,7 +834,7 @@ export class Manager {
     if (!trial) confirmCost(this, plan.amount, confirmUSD);
     this.finished = this.#launch(ids, trial, index, plan);
   }
-  startRolling(token, canary = false, confirmUSD) {
+  startRolling(token, canary = false, confirmUSD, editApproval) {
     this.writable();
     const index = this.index(),
       plan = prepareRolling(this, index, this.state.revision, canary);
@@ -837,6 +843,8 @@ export class Manager {
       preview.count && preview.token === token,
       'The rolling plan changed or has no ready work. Preview again.',
     );
+    check(editApproval === undefined || (preview.editApproval && editApproval === preview.editApproval),
+      'Preview and authorize clean edits for this exact queue.');
     confirmCost(this, plan.amount, confirmUSD);
     const ids = preview.assignments.map((t) => t.id);
     const byId = new Map(this.state.tasks.map((t) => [t.id, t]));
@@ -906,6 +914,26 @@ export class Manager {
             : 'Rolling queue paused. Preview remaining tasks to continue.',
         );
         this.pool?.sync();
+      }
+      if (complete && editApproval && !this.budget().held) {
+        try {
+          const members = ids.map((id) => this.task(id));
+          // Fail closed for the entire queue before writing any group. Revalidate
+          // each group again at write time using the normal receipt/undo path.
+          for (const t of members) {
+            check(t.status === 'review', 'Queue needs manual review.');
+            const r = this.review(t.id);
+            check(r.reports.length && r.reports.every((x) => x.decision === 'approve' && x.confidence !== 'low') &&
+              !r.advisories.length && !r.checks.some((s) => /^Ask:/i.test(s)) &&
+              r.verification.every((c) => c.pass && !c.deferred && !c.flaky) &&
+              this.group(t).every((member) => byId.get(member.id) === member && ids.includes(member.id)),
+              'Proposal needs manual review.');
+            this.apply(t, [t], true);
+          }
+          for (const t of members) if (t.status === 'review') this.command('apply', { id: t.id });
+        } catch {
+          this.save('Automatic approval stopped. Inspect outstanding changes before applying.');
+        }
       }
     })();
   }
@@ -1308,7 +1336,7 @@ export class Manager {
     });
   }
   apply(task, group = this.group(task), preview = false) {
-    this.writable();
+    if (!preview) this.writable();
     const originals = new Map(),
       combined = new Map(),
       pending = [];
@@ -1474,7 +1502,7 @@ export class Manager {
     this.writable();
     if (action === 'pauseRolling') return this.pauseRolling();
     if (action === 'startRolling')
-      return this.startRolling(data.token, data.canary === true, data.confirmUSD);
+      return this.startRolling(data.token, data.canary === true, data.confirmUSD, data.editApproval);
     if (action === 'stopAll') {
       if (this.stopAll) return this.stopAll();
       if (!this.run) return { requested: 0 };
@@ -1486,6 +1514,12 @@ export class Manager {
       return;
     }
     check(!this.rechecking && !this.run, 'Wait for this run to finish.');
+    if (action === 'studioDefaults') {
+      check(this.defaultsStore && typeof data.flags === 'string', 'Settings unavailable.');
+      const result = this.defaultsStore(data.flags);
+      this.save('Studio defaults updated for future sessions');
+      return result;
+    }
     if (action === 'integrationPreview') return combine(this, { ids: data.ids });
     if (action === 'integrate') {
       check(typeof data.token === 'string', 'Preview the integration first.');

@@ -42,6 +42,7 @@ export function workspace(
     monthly,
     budgetFile,
     credentials,
+    studio,
     env = process.env,
     extensions,
     git,
@@ -68,6 +69,7 @@ export function workspace(
         new Manager(root, {
           sharedOutlines,
           credentials,
+          studio,
           env,
           extensions,
           git,

@@ -3,6 +3,7 @@ import { homedir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { check } from './proposals.mjs';
+import { studioDefaults } from './studio-defaults.mjs';
 
 const base = fileURLToPath(new URL('../', import.meta.url));
 const paths = {
@@ -48,6 +49,11 @@ function installSkill() {
 // Standalone commands never load a project's configuration, queue, or env file.
 export function assistantCommand(args) {
   const [command, section] = args;
+  if (command === '--defaults' || command === '--set-defaults') {
+    check(args.length === (command === '--defaults' ? 1 : 2), 'Use --defaults or --set-defaults FLAGS separately.');
+    console.log(JSON.stringify(studioDefaults(section)));
+    return true;
+  }
   if (!['--instructions', '--guide', '--paths', '--install-skill'].includes(command)) return false;
   check(
     args.length === 1 || (command === '--guide' && args.length === 2 && !section.startsWith('-')),

@@ -55,11 +55,16 @@ const find = (id) => taskMap.get(id);
 const list = () => state.tasks.filter((t) => t.phase === phase);
 const currentPhase = () => state.phases.find((p) => p.id === phase);
 const locked = () => !!currentPhase()?.blockedBy;
+const providerName = (p) =>
+  p.type === 'anthropic' ? 'Claude · Anthropic' :
+  p.type === 'openai' ? 'OpenAI' :
+  p.url === 'http://127.0.0.1:1337/v1/chat/completions' ? 'Jan · OpenAI-compatible' :
+  'OpenAI-compatible';
 const profileLabel = (p) =>
   esc(
     p.name +
       ' · ' +
-      p.type +
+      providerName(p) +
       ' · ' +
       p.model +
       (p.image ? ' · Offline container ' + p.image.slice(0, 19) : p.url ? ' · ' + p.url : ''),
@@ -94,7 +99,7 @@ const team = () =>
   state.profiles
     .map(
       (p) =>
-        `<p><b>${profileLabel(p)}</b>${p.fallbacks?.length ? ' · Fallback order ' + p.fallbacks.map(esc).join(' → ') : ''}<br>USD per million tokens · ${p.rates[0]} input / ${p.rates[1]} output · ${esc(p.keyEnv || 'No key required') + (p.rpm ? ' · ' + p.rpm + ' requests/min' : '') + (p.parallel ? ' · ' + p.parallel + ' in flight' : '')}</p>${p.files ? '<small>Allowed files · ' + (p.files.map(esc).join(', ') || 'None') + '</small>' : ''}`,
+        `<p><b>${profileLabel(p)}</b>${p.fallbacks?.length ? ' · Fallback order ' + p.fallbacks.map(esc).join(' → ') : ''}<br>USD per million tokens · ${p.rates[0]} input / ${p.rates[1]} output · ${esc(p.keyEnv || 'No key required') + (p.rpm ? ' · ' + p.rpm + ' requests/min' : '') + (p.parallel ? ' · ' + p.parallel + ' in flight' : '')}</p>${p.files ? '<details><summary>Allowed files · ' + p.files.length + '</summary><pre class="accessList">' + (p.files.map(esc).join('\n') || 'None') + '</pre></details>' : ''}`,
     )
     .join('') +
   state.reviewers
@@ -174,7 +179,7 @@ function draw(next) {
       .join('');
   if ($('pulse').open && state.tree) renderTeams(state.tree);
   $('team').innerHTML =
-    `<summary>Worker and review setup · ${state.reviewers.length} automatic reviewers · final approval required</summary>${team()}`;
+    `<summary>Workers & access · ${state.reviewers.length} automatic reviewers · ${state.studio?.['auto-approve'] ? 'clean edits available on rolling runs' : 'manual approval'}</summary>${team()}`;
   $('start').hidden = true;
   $('main').hidden = false;
   const { connected, tasks, settings, budget, run } = state;
@@ -373,29 +378,60 @@ function modal(title, body, wide = false) {
   if (!dialog.open) dialog.showModal();
   dialog.scrollTop = 0;
 }
+const preferences = {
+  'skip-trial': 'Start with a full rolling preview instead of a trial',
+  'auto-review': 'Add a review call when the project has no reviewers',
+  'auto-approve': 'Preselect applying clean edits on rolling runs',
+  'saved-keys': 'Allow CLI runs and health checks to use saved project keys',
+};
 function settings() {
   const { settings: s, budget: b } = state;
   modal(
-    'API & limits',
+    'Connections & limits',
     `
- ${team()}
+ <div class="providerStrip">OpenAI <span>Claude</span> <span>Jan</span> <span>OpenAI-compatible</span></div>
  ${
    state.keyStatus.length
      ? `
- <label class="stack">Provider profile<select id="keyProfile">${state.keyStatus.map((s) => '<option value="' + esc(s.name) + '">' + esc(s.name) + ' · ' + esc(s.source) + '</option>').join('')}</select></label>
- <p id="keyDetail"></p>
+ <label class="stack">Project connection<select id="keyProfile">${state.keyStatus.map((s) => {
+    const p = state.profiles.find((p) => p.name === s.name);
+    return '<option value="' + esc(s.name) + '">' + esc(providerName(p) + ' · ' + p.model + ' (' + s.name + ')') + '</option>';
+  }).join('')}</select></label>
+ <p id="keyDetail" class="keyDetail"></p>
  <label class="stack">API key<input type="password" id="secret" autocomplete="off" spellcheck="false" maxlength="512" placeholder="Leave blank to keep the current key"></label>
  ${state.keyStorage ? '<label><input type="checkbox" id="rememberKey" checked> Save on this computer for this project</label><p>' + esc(state.keyStorage) + '. Saved keys take priority in this console. Uncheck for a temporary override.</p>' : '<p>Only this session can use the key.</p>'}
  <div class="buttons"><button data-do="forgetKey" id="forgetKey" hidden>Forget saved key</button><button data-do="disconnect" id="disconnect" hidden>Disconnect for this session</button></div>
  `
      : '<p>These profiles do not need a key.</p>'
  }
+ <details class="setupHelp"><summary>Connect another provider</summary>
+ <p>Only configured profiles appear above. Add a profile under <code>providers</code> in <code>swarm.config.json</code>, set its model ID and rates, then reopen Studio. Keep keys out of the project file.</p>
+ <dl>
+ <dt>OpenAI · Responses</dt><dd><code>openai</code> · OPENAI_API_KEY</dd>
+ <dt>Claude · Anthropic Messages</dt><dd><code>anthropic</code> · ANTHROPIC_API_KEY</dd>
+ <dt>Jan · local server</dt><dd><code>compatible</code> · 127.0.0.1:1337/v1 by default. For an unbilled loopback server without authentication, use <code>"keyEnv": null</code> and <code>"rates": [0, 0]</code>.</dd>
+ <dt>OpenAI-compatible · Chat Completions</dt><dd><code>compatible</code> · SWARM_KEY_COMPATIBLE. Use <code>"baseEnv": "SWARM_URL_MODEL"</code> and set that variable to the API base URL. Remote endpoints require HTTPS.</dd>
+ </dl></details>
  <div class="two"><label class="stack">Parallel workers<input type="number" step="1" min="1" id="parallel" value="${s.parallel}"></label>
  <label class="stack">Run limit ($)<input type="number" min="0.01" step="0.01" id="cap" value="${s.cap}"></label></div>
  <label class="stack">Monthly project allowance ($)<input type="number" min="0.01" step="0.01" id="monthly" value="${s.monthly}"></label>
  <p>${b.month} UTC · ${money(b.used)} estimated · ${money(b.held)} held. Set this allowance below your available credits to leave room for other API use. Unknown charges stay reserved through month end.</p>
- <div class="buttons"><button class="primary" data-do="saveSettings">Save settings</button></div>`,
+ <div class="buttons"><button class="primary" data-do="saveSettings">Save settings</button></div>
+ ${state.defaults ? `<details class="setupHelp"><summary>Studio-wide defaults · ${Object.values(state.defaults).filter(Boolean).length} enabled</summary>
+ <p>All projects on this computer for this user, from the next launch. Review calls count toward the preview cost. Saving never starts work.</p>
+ ${Object.entries(preferences).map(([flag,label]) => `<label class="preference"><input type="checkbox" id="${flag}" ${state.defaults[flag]?'checked':''}> ${label}</label>`).join('')}
+ <button class="outline" data-do="saveDefaults">Save Studio defaults</button></details>` : ''}
+ <details><summary>Review team, rates & file access</summary>${team()}</details>`,
   );
+  if (state.defaults) {
+    const sync = () => {
+      const off = !$('auto-review').checked;
+      if (off) $('auto-approve').checked = false;
+      $('auto-approve').disabled = off;
+    };
+    $('auto-review').onchange = sync;
+    sync();
+  }
   if ($('keyProfile')) {
     const update = () => {
       const selected = state.keyStatus.find((k) => k.name === $('keyProfile').value);
@@ -646,7 +682,7 @@ async function act(action, id) {
     case 'pauseRolling':
       return change('pauseRolling');
     case 'startRolling':
-      return change('startRolling', confirmation);
+      return change('startRolling', { ...confirmation, editApproval: $('cleanEdits')?.checked ? confirmation.editApproval : undefined });
     case 'portfolio':
       return portfolio();
     case 'quick':
@@ -678,7 +714,7 @@ async function act(action, id) {
       const canary = action === 'canaryPlan';
       if (canary || (rolling && !sample)) {
         const { result: p } = await send(canary ? 'canaryPreview' : 'rollingPreview');
-        confirmation = { token: p.token, canary };
+        confirmation = { token: p.token, canary, editApproval:p.editApproval };
         const deferred = Object.entries(p.blocked)
           .map(([reason, count]) => count + ' · ' + esc(reason))
           .join('<br>');
@@ -693,7 +729,8 @@ async function act(action, id) {
             ' active · ' +
             money(p.reserveUSD * 1e6) +
             ' reserved</h3>' +
-            '<p>Workers pick up the next approved task as they finish. Changes stay in review until you approve them.</p>' +
+            (p.editApproval ? '<div class="hint"><label class="preference"><input type="checkbox" id="cleanEdits" checked> Authorize local changes for this queue</label>After a complete run, apply reviewed edits to the files below if all reviewers approve and required checks pass. Uncheck for manual review. No publishing.</div>' :
+            '<p>Workers pick up the next approved task as they finish. Changes stay in review until you approve them.</p>') +
             (p.groups > 1 ? '<p>' + p.groups + ' groups will be checked separately.</p>' : '') +
             (deferred ? '<p>Left for later<br>' + deferred + '</p>' : '') +
             '<details><summary>Assignments and file access</summary><pre>' +
@@ -750,6 +787,15 @@ async function act(action, id) {
     case 'settings':
       settings();
       return;
+    case 'saveDefaults': {
+      const flags = Object.keys(preferences).filter((f) => $(f).checked).join(',') || 'none';
+      const reply = await send('studioDefaults', {flags});
+      draw(reply.state);
+      $('issue').hidden = true;
+      const button = dialog.querySelector('[data-do="saveDefaults"]');
+      button.closest('details').querySelector('summary').textContent = 'Studio-wide defaults · saved for next launch';
+      return;
+    }
     case 'saveSettings': {
       const key = $('secret')?.value.trim(),
         profile = $('keyProfile')?.value,
@@ -1998,7 +2044,7 @@ function proposalView(p, parent) {
         (e) =>
           '<section class="reviewFile"><h3>' +
           esc(e.file) +
-          '</h3><small>Remove</small><pre>' +
+          '</h3><small>Remove</small><pre class="remove">' +
           esc(e.before) +
           '</pre><small>Insert</small><pre class="add">' +
           esc(e.after) +
@@ -2505,14 +2551,16 @@ function quickBudget(info) {
       field('each', 'Per task ($)', s.task ?? s.cap) +
       '</div>' +
       '<p>All three limits reset monthly. Retries, reviews and comparisons count toward each task. Set a lower cap in the task editor if needed.</p>' +
+      (state.studio?.['skip-trial'] ? '<details><summary>Optional trial</summary>' : '') +
       '<div class="hint"><button data-do="canaryPlan">Preview trial batch</button> Up to ' +
       (state.rollout?.canaryTasks ?? 2) +
       ' tasks · ' +
       money((state.rollout?.canaryUSD ?? 2) * 1e6) +
       ' maximum. Stops for review.</div>' +
+      (state.studio?.['skip-trial'] ? '</details>' : '') +
       '<label><input type="checkbox" id="pilot"> Start with one task and review the result</label>' +
       '<label><input type="checkbox" id="rolling" ' +
-      (state.tasks.filter((t) => t.status === 'queued').length > 32 ? 'checked' : '') +
+      (state.studio?.['skip-trial'] || state.studio?.['auto-approve'] || state.tasks.filter((t) => t.status === 'queued').length > 32 ? 'checked' : '') +
       '> Keep workers busy until the approved queue finishes</label>' +
       '<details><summary>Advanced · concurrency, batch limit and review rules</summary><button data-do="simulate">Compare budgets</button> <button data-do="drafts">Assistant drafts</button><p id="simulation"></p><div class="two">' +
       field('slots', 'Workers', s.parallel) +

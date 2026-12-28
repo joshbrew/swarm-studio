@@ -148,6 +148,39 @@ export async function headless(root, options, ids, approval) {
 }
 
 import { prepareRolling, rollingStatus } from './rolling.mjs';
+import { windowEnd } from './rollout.mjs';
+
+export function applyCLI(root, options, id, approval) {
+  const preview = (m, revision) => {
+    const task = m.task(id);
+    check(!m.run && !m.rechecking && !m.budget().held, 'Finish work and resolve holds before applying.');
+    const group = m.group(task);
+    const {combined, currentIndex} = m.apply(task, group, true);
+    const proposals = group.map((t) => ({id:t.id, title:t.title, review:m.review(t.id)}));
+    const token = fingerprint(JSON.stringify(['apply-v1',m.root,revision,windowEnd(m),id,
+      currentIndex.hash, proposals, [...combined]]));
+    return {token, files:[...combined.keys()], proposals};
+  };
+  const session = workspace([root], {...options, inspect:true});
+  try {
+    const p = preview(session(), session().state.revision + 1);
+    if (approval === undefined) return p;
+    check(p.token === approval, 'Preview and approve these exact proposals.');
+  } finally {
+    session.close();
+  }
+  const writer = workspace([root], options);
+  try {
+    const host = writer();
+    const p = preview(host, host.state.revision);
+    check(p.token === approval, 'Proposals changed. Preview again.');
+    host.command('apply', {id});
+    return {files:p.files, tasks:p.proposals.map(({id}) => ({id, status:host.task(id).status}))};
+  } finally {
+    writer.close();
+  }
+}
+
 export async function rollingCLI(root, options, approval) {
   const session = workspace([root], { ...options, inspect: true });
   const m = session();
@@ -157,6 +190,8 @@ export async function rollingCLI(root, options, approval) {
   } finally {
     session.close();
   }
+  check(options.editApproval === undefined || (approval && options.editApproval === preview.editApproval),
+    'Preview and authorize clean edits for this exact queue.');
   if (approval === undefined) return preview;
   check(preview.count && approval === preview.token, 'Preview and approve this exact rolling queue.');
   const writer = workspace([root], options),
@@ -167,9 +202,10 @@ export async function rollingCLI(root, options, approval) {
   process.on('SIGINT', pause);
   process.on('SIGTERM', pause);
   try {
-    host.startRolling(approval, options.canary, options.confirmUSD);
+    host.startRolling(approval, options.canary, options.confirmUSD, options.editApproval);
     await host.finished;
-    return { ...rollingStatus(host), applied: false };
+    const status = rollingStatus(host);
+    return { ...status, applied: !!status.counts.applied };
   } finally {
     process.off('SIGINT', pause);
     process.off('SIGTERM', pause);
