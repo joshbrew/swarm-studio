@@ -1,0 +1,95 @@
+{
+  "name": "Sample dashboard",
+  "instructions": "Keep the public API stable. Preserve keyboard navigation.",
+  "sources": [
+    {
+      "dir": "src"
+    }
+  ],
+  "limits": {
+    "parallel": 6,
+    "cap": 8,
+    "monthly": 30
+  },
+  "phases": [
+    {
+      "id": "clarity",
+      "label": "Clarity"
+    },
+    {
+      "id": "layout",
+      "label": "Layout"
+    }
+  ],
+  "tasks": [
+    {
+      "id": "totals",
+      "phase": "clarity",
+      "title": "Fix singular counts",
+      "brief": "Use the singular for one item. Keep the plural for zero and multiple items.",
+      "files": [
+        "src/overview.ts"
+      ],
+      "acceptance": [
+        "One item uses singular wording.",
+        "Zero and multiple items use plural wording."
+      ],
+      "area": "Dashboard/Copy"
+    },
+    {
+      "id": "wrap",
+      "phase": "layout",
+      "title": "Wrap on small screens",
+      "brief": "Keep the summary readable at 320 px. Preserve spacing.",
+      "files": [
+        "src/styles.css"
+      ],
+      "after": [
+        "totals"
+      ],
+      "area": "Dashboard/Layout"
+    }
+  ],
+  "provider": "local",
+  "providers": {
+    "local": {
+      "type": "compatible",
+      "model": "replace-with-your-local-model-id",
+      "keyEnv": null,
+      "rates": [
+        0,
+        0
+      ]
+    }
+  },
+  "reviewers": [
+    {
+      "id": "lead",
+      "brief": "Check the combined findings and scope.",
+      "after": [
+        "behavior",
+        "maintainer"
+      ]
+    },
+    {
+      "id": "behavior",
+      "brief": "Look for regressions and untested behavior."
+    },
+    {
+      "id": "maintainer",
+      "brief": "Check maintainability and accessibility.",
+      "areas": [
+        "Dashboard"
+      ]
+    }
+  ],
+  "memory": [
+    "Preserve the public dashboard API."
+  ],
+  "schemaVersion": 1,
+  "rollout": {
+    "adaptiveContext": true,
+    "reviewBacklog": 4,
+    "retentionDays": 30
+  }
+}

@@ -1,0 +1,162 @@
+import { check, validate, snapshot, atomic } from './proposals.mjs';
+import { inputStamp } from './scope.mjs';
+import { linkCheck, checkSnapshot, verify } from './verify.mjs';
+import { regression } from './assurance.mjs';
+import { consistencyChecks } from './planning.mjs';
+import { integrate } from './execution.mjs';
+
+// Reuse paid reviews only for unchanged inputs. Never regenerate or apply edits here.
+export async function revalidate(m, id) {
+  const tasks = m.group(m.task(id));
+  check(
+    tasks.every((t) => t.status === 'review'),
+    'Only approved proposals awaiting local review can be rechecked.',
+  );
+  const index = m.index(),
+    checkHash = checkSnapshot(m.root, m.checks)?.hash;
+  const controller = new AbortController();
+  const queue = tasks.map((t) => {
+    const saved = m.readArtifact(t.attempt),
+      sources = m.scope(t);
+    const row = m.state.ledger.find((r) => r.id === t.attempt);
+    check(
+      saved.policy === m.policy(t) && saved.checkHash === checkHash,
+      'Review rules or check inputs changed. Request fresh review.',
+    );
+    check(
+      JSON.stringify(snapshot(sources)) === JSON.stringify(saved.hashes) &&
+        saved.dependencyStamp === inputStamp(index, t.files),
+      'An assigned file or dependency changed. Request fresh review.',
+    );
+    const stamp = inputStamp(index, [...t.files, ...(row?.references || [])]);
+    if (stamp !== saved.contextStamp) {
+      saved.contextStamp = stamp;
+      t.recheckedReferences = row?.references || [];
+    }
+    return { t, saved, sources };
+  });
+  m.rechecking = true;
+  try {
+    for (const t of tasks) t.recheckPending = true;
+    m.save('Running local checks again');
+    for (const { t, saved, sources } of queue) {
+      const changes = await validate(sources, saved.proposal);
+      const checks = consistencyChecks(m.project, sources, changes);
+      if (!checks.length) checks.push(...(await regression(t, sources, changes)));
+      if (!checks.length) checks.push(...(await linkCheck(index, changes)));
+      if (!checks.length)
+        checks.push(
+          ...(await verify(m, index, changes, checkHash, controller.signal, false, false, t.testFiles)),
+        );
+      check(
+        checks.every((c) => c.pass) && checks.length === m.checkCount,
+        'Local recheck failed for ' +
+          t.id +
+          ' · ' +
+          (checks.find((c) => !c.pass)?.name || 'check count'),
+      );
+      saved.checks = checks;
+      if (m.checkCount) saved.indexHash = index.hash;
+    }
+    const combined = await integrate(m, { ids: tasks.map((t) => t.id), index, checkHash }, controller);
+    check(combined.passed, 'Combined checks failed.');
+    check(
+      m.index().hash === index.hash && checkSnapshot(m.root, m.checks)?.hash === checkHash,
+      'Files changed during verification. Check again.',
+    );
+    for (const { t, saved } of queue) atomic(m.artifact(t.attempt), JSON.stringify(saved));
+    for (const { t } of queue) {
+      if (t.batch) t.batch.checks = combined.checks;
+      delete t.recheckPending;
+      t.note = 'Local checks passed again. Review before applying.';
+    }
+    m.save('Revalidated ' + id + ' locally');
+    return { ids: tasks.map((t) => t.id), spentUSD: 0 };
+  } finally {
+    m.rechecking = false;
+  }
+}
+
+import { fingerprint } from './proposals.mjs';
+import { coverage, markEvidence } from './outcomes.mjs';
+export function anchors(sources, proposal) {
+  return proposal.edits.map((e) => {
+    const source = sources.get(e.file).replaceAll('\r\n', '\n'),
+      before = e.before.replaceAll('\r\n', '\n'),
+      i = source.indexOf(before);
+    return fingerprint(source.slice(Math.max(0, i - 48), i + before.length + 48));
+  });
+}
+export async function rebase(m, { id, token }) {
+  const t = m.task(id),
+    saved = m.readArtifact(t.attempt),
+    sources = m.scope(t),
+    index = m.index(),
+    row = m.state.ledger.find((r) => r.id === t.attempt);
+  check(
+    t.status === 'review' &&
+      m.group(t).length === 1 &&
+      !m.project.reviewers.length &&
+      !m.project.finalReviewer &&
+      !t.recheckPending &&
+      saved.policy === m.policy(t) &&
+      saved.checkHash === checkSnapshot(m.root, m.checks)?.hash,
+    'Rebase requires a single pending proposal without model reviews and unchanged check rules.',
+  );
+  const { proposal } = saved;
+  const hashes = snapshot(sources);
+  check(
+    proposal.edits.length && JSON.stringify(hashes) !== JSON.stringify(saved.hashes),
+    'No changed sources to rebase.',
+  );
+  check(
+    JSON.stringify(anchors(sources, proposal)) === JSON.stringify(saved.anchors),
+    'Text near the proposed edit changed. Request fresh review.',
+  );
+  const changes = await validate(sources, proposal);
+  const digest = fingerprint(
+    JSON.stringify([m.root, t.attempt, m.state.revision, hashes, index.hash, proposal]),
+  );
+  if (token === undefined) return { token: digest, files: [...changes.keys()] };
+  check(token === digest, 'Preview the rebase again.');
+  m.rechecking = true;
+  try {
+    const ctrl = new AbortController(),
+      checks = consistencyChecks(m.project, sources, changes);
+    if (!checks.length) checks.push(...(await regression(t, sources, changes)));
+    if (!checks.length) checks.push(...(await linkCheck(index, changes)));
+    if (!checks.length)
+      checks.push(
+        ...(await verify(m, index, changes, saved.checkHash, ctrl.signal, false, false, t.testFiles)),
+      );
+    check(
+      checks.length === m.checkCount && checks.every((c) => c.pass && !c.deferred),
+      'Local rebase checks failed.',
+    );
+    const combined = await integrate(m, { ids: [id], index, checkHash: saved.checkHash }, ctrl);
+    check(
+      combined.passed &&
+        m.index().hash === index.hash &&
+        JSON.stringify(snapshot(m.scope(t))) === JSON.stringify(hashes) &&
+        saved.checkHash === checkSnapshot(m.root, m.checks)?.hash,
+      'Changed inputs or conflicting changes during rebase.',
+    );
+    Object.assign(saved, {
+      checks,
+      hashes,
+      dependencyStamp: inputStamp(index, t.files),
+      contextStamp: inputStamp(index, [...t.files, ...(row.references || [])]),
+      indexHash: m.checkCount ? index.hash : undefined,
+      rebased: true,
+    });
+    atomic(m.artifact(t.attempt), JSON.stringify(saved));
+    row.checks = checks.map(({ name, pass, ms, proved }) => ({ name, pass, ms, proved }));
+    markEvidence(row, coverage(t, m.checks, checks));
+    if (t.batch) t.batch.checks = combined.checks;
+    t.note = 'Rebased locally. Review all surrounding changes before applying.';
+    m.save('Rebased ' + id + ' for manual review');
+    return { id, applied: false };
+  } finally {
+    m.rechecking = false;
+  }
+}

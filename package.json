@@ -1,0 +1,48 @@
+{
+  "name": "swarm-studio",
+  "version": "1.0.0",
+  "description": "Local project queues, bounded source search and human-approved edits with configurable review teams",
+  "type": "module",
+  "bin": {
+    "swarm-studio": "bin/cli.mjs",
+    "swarm-studio-desktop": "bin/desktop.mjs"
+  },
+  "exports": "./src/index.mjs",
+  "files": [
+    "bin/*.mjs",
+    "src/*.mjs",
+    "skills/swarm-studio",
+    "web",
+    "README.md",
+    "GUIDE.md",
+    "AGENTS.md",
+    ".env.example",
+    "example/src",
+    "example/swarm.config.json",
+    "example/workspace.json",
+    "swarm.schema.json"
+  ],
+  "engines": {
+    "node": ">=22.12"
+  },
+  "scripts": {
+    "setup": "npm ci --ignore-scripts --no-audit --no-fund && node bin/cli.mjs --doctor",
+    "test:soak": "node --expose-gc test/soak.mjs",
+    "test:load": "node test/load.mjs",
+    "test:container": "node test/container.mjs",
+    "test:packed": "node test/packed.mjs",
+    "test": "node --test test/*.test.mjs",
+    "format": "prettier --write \"bin/*.mjs\" \"src/*.mjs\" \"web/*\" \"test/*.mjs\"",
+    "format:check": "prettier --check \"bin/*.mjs\" \"src/*.mjs\" \"web/*\" \"test/*.mjs\"",
+    "demo": "node bin/cli.mjs example --open",
+    "rehearse": "node bin/cli.mjs example --rehearse",
+    "test:integrity": "node test/integrity.mjs"
+  },
+  "dependencies": {
+    "esbuild": "0.28.2"
+  },
+  "devDependencies": {
+    "prettier": "3.10.3"
+  },
+  "license": "UNLICENSED"
+}

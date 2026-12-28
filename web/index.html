@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Swarm Studio 1.0</title>
+    <link rel="stylesheet" href="/style.css" />
+    <script type="module" src="/panel.js"></script>
+  </head>
+  <body>
+    <a class="skip" href="#queue">Skip to tasks</a>
+    <header>
+      <div class="bar wrap">
+        <div class="brand">
+          <svg viewBox="0 0 36 36" aria-hidden="true">
+            <path stroke="#b9ef83" stroke-width="2" fill="none" d="M6 9h8l8 18h8M6 27h8l8-18h8" />
+            <g fill="#d8fbbb">
+              <circle cx="6" cy="9" r="4" />
+              <circle cx="6" cy="27" r="4" />
+              <circle cx="30" cy="9" r="4" />
+              <circle cx="30" cy="27" r="4" />
+            </g></svg
+          >Swarm<span>Studio</span>
+        </div>
+        <select id="projects" aria-label="Switch project" hidden></select>
+        <div class="grow"></div>
+        <button id="connect" data-do="settings">API settings</button>
+      </div>
+    </header>
+    <main class="wrap" id="main" hidden>
+      <section class="hero">
+        <div>
+          <div class="eyebrow" id="label">Local workspace</div>
+          <h1>Project queue</h1>
+          <p id="summary"></p>
+        </div>
+        <div class="buttons">
+          <button class="primary" data-do="quick">Budget &amp; go</button
+          ><button data-do="inbox">Needs your attention</button
+          ><button data-do="add" class="outline">＋ New task</button>
+        </div>
+      </section>
+      <nav aria-label="Project tools" class="tools">
+        <span id="nextHint"></span><button data-do="portfolio">Projects</button
+        ><button data-do="graph">Workflow</button><button data-do="knowledge">Knowledge</button
+        ><button data-do="stats">Results</button>
+      </nav>
+      <div id="metrics"></div>
+      <div id="live" aria-live="polite"></div>
+      <details id="pulse" class="panel">
+        <summary>Live teams &amp; spending</summary>
+        <div class="buttons">
+          <button data-do="executive">Project summary</button
+          ><button data-do="combine">Check changes together</button>
+        </div>
+        <div id="tree"></div>
+      </details>
+      <details id="team" class="panel"></details>
+      <div class="columns">
+        <section class="panel queue" id="queue" aria-label="Tasks" tabindex="-1">
+          <div class="tabs" id="tabs"></div>
+          <div id="notice"></div>
+          <div id="rows"></div>
+          <div class="actions" id="actions"></div>
+        </section>
+        <aside>
+          <section class="panel" id="detail"></section>
+          <details class="panel log">
+            <summary>Run history</summary>
+            <div id="history"></div>
+          </details>
+        </aside>
+      </div>
+      <footer>
+        Local workspace · Review every proposed change before applying it. Deployment is separate.
+      </footer>
+    </main>
+    <div class="wrap" id="start">Opening the local console…</div>
+    <dialog id="modal" aria-labelledby="dialogTitle"></dialog>
+    <div id="toast" role="status" hidden></div>
+  </body>
+</html>

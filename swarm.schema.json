@@ -1,0 +1,319 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Swarm Studio project v1",
+  "description": "Editing aid for common options. Rehearse for full project and permission checks.",
+  "type": "object",
+  "properties": {
+    "adaptive": {},
+    "adaptiveConcurrency": {},
+    "auditProfile": {},
+    "autoFocus": {
+      "type": "boolean"
+    },
+    "autoSplit": {},
+    "concepts": {},
+    "consistency": {},
+    "department": {},
+    "draftFollowups": {},
+    "economy": {},
+    "escalateHard": {},
+    "escalation": {},
+    "finalReviewer": {},
+    "goals": {},
+    "instructions": {},
+    "isolateWorkers": {},
+    "limits": {
+      "type": "object",
+      "properties": {
+        "parallel": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "cap": {
+          "type": "number",
+          "minimum": 0.01
+        },
+        "monthly": {
+          "type": "number",
+          "minimum": 0.01
+        },
+        "task": {
+          "type": "number",
+          "minimum": 0.01
+        },
+        "overall": {
+          "type": "number",
+          "minimum": 0.01
+        }
+      },
+      "additionalProperties": false
+    },
+    "localFirst": {},
+    "memory": {},
+    "name": {
+      "type": "string",
+      "minLength": 1
+    },
+    "offline": {
+      "type": "boolean"
+    },
+    "packs": {},
+    "phases": {},
+    "policies": {},
+    "provider": {
+      "type": "string",
+      "pattern": "^[a-zA-Z0-9_-]{1,80}$"
+    },
+    "providers": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "model": {
+            "type": "string",
+            "minLength": 1
+          },
+          "type": {
+            "type": "string",
+            "minLength": 1
+          },
+          "keyEnv": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "rates": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "minimum": 0
+            },
+            "minItems": 2,
+            "maxItems": 2
+          }
+        },
+        "additionalProperties": true
+      }
+    },
+    "recoverIndependent": {
+      "type": "boolean"
+    },
+    "release": {},
+    "reviewers": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9_-]{1,80}$"
+          },
+          "brief": {
+            "type": "string",
+            "minLength": 1
+          },
+          "provider": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9_-]{1,80}$"
+          },
+          "independent": {
+            "type": "boolean"
+          },
+          "after": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^[a-zA-Z0-9_-]{1,80}$"
+            }
+          },
+          "areas": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            },
+            "minItems": 1
+          }
+        },
+        "required": [
+          "id",
+          "brief"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "revisions": {},
+    "rollout": {
+      "type": "object",
+      "properties": {
+        "riskUSD": {
+          "type": "number",
+          "minimum": 0
+        },
+        "canaryUSD": {
+          "type": "number",
+          "minimum": 0
+        },
+        "reviewUSD": {
+          "type": "number",
+          "minimum": 0
+        },
+        "repairUSD": {
+          "type": "number",
+          "minimum": 0
+        },
+        "confirmUSD": {
+          "type": "number",
+          "minimum": 0
+        },
+        "qualityWindow": {
+          "type": "integer",
+          "minimum": 2,
+          "maximum": 100
+        },
+        "minPassRate": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "canaryTasks": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 32
+        },
+        "expiryMinutes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 10080
+        },
+        "retentionDays": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 36500
+        },
+        "reviewBacklog": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "adaptiveContext": {
+          "type": "boolean"
+        },
+        "paceDaily": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
+    "routes": {},
+    "schemaVersion": {
+      "const": 1
+    },
+    "sharedSymbols": {},
+    "sources": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "dir": {
+            "type": "string",
+            "minLength": 1
+          },
+          "prefix": {
+            "type": "string"
+          },
+          "readOnly": {
+            "type": "boolean"
+          },
+          "recursive": {
+            "type": "boolean"
+          },
+          "extensions": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "helpers": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        "required": [
+          "dir"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "specialists": {},
+    "specializeReviews": {
+      "type": "boolean"
+    },
+    "splitBytes": {},
+    "stateDir": {},
+    "tasks": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9_-]{1,80}$"
+          },
+          "area": {
+            "type": "string",
+            "minLength": 1
+          },
+          "title": {
+            "type": "string",
+            "minLength": 1
+          },
+          "brief": {
+            "type": "string",
+            "minLength": 1
+          },
+          "files": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "after": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^[a-zA-Z0-9_-]{1,80}$"
+            }
+          },
+          "maxUSD": {
+            "type": "number",
+            "minimum": 0.01
+          },
+          "acceptance": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        "additionalProperties": true
+      }
+    },
+    "teamLeads": {},
+    "teamLimits": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "number",
+        "minimum": 0.01
+      }
+    },
+    "workerPools": {}
+  },
+  "additionalProperties": false
+}

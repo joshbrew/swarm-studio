@@ -1,0 +1,9 @@
+node_modules/
+.env
+.env.*
+!.env.example
+.swarm-studio/
+*.tgz
+coverage/
+*.log
+dist/

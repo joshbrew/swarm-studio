@@ -1,0 +1,4 @@
+interface:
+  display_name: "Swarm Studio"
+  short_description: "Plan, budget and review projects with AI workers"
+  default_prompt: "Use $swarm-studio to plan and rehearse the work we discussed, then show me the scope and cost for approval."
