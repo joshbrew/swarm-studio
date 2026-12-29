@@ -2,6 +2,8 @@ import { check, fingerprint } from './proposals.mjs';
 import { work } from './execution.mjs';
 import { workspace } from './index.mjs';
 import { queueLocked } from './recovery.mjs';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 
 // Replay the individual editor and review pipeline. No billing, tools, scripts or queue changes.
 export async function replay(m, id) {
@@ -157,6 +159,64 @@ export async function headless(root, options, ids, approval) {
 
 import { prepareRolling, rollingStatus } from './rolling.mjs';
 import { windowEnd } from './rollout.mjs';
+
+// A foreground operator can authorize a finite set of work by budget
+// instead of confirming each reservation. This is never a project setting.
+export async function continuousCLI(root, options, usd, previewOnly = false) {
+  const limit = Math.round(Number(usd) * 1e6);
+  check(typeof usd === 'string' && /^\d+(?:\.\d{1,6})?$/.test(usd) &&
+    Number.isSafeInteger(limit) && limit > 0, 'Specify a positive USD limit (up to six decimals).');
+  check(!options.editApproval && !options.canary, 'Continuous queues cannot approve edits or trials.');
+  const session = workspace([root], {...options, inspect:previewOnly});
+  const host = session();
+  let stopped = false;
+  const pause = () => {
+    stopped = true;
+    if (host.rolling && host.run && !host.rolling.pause) host.pauseRolling();
+  };
+  process.on('SIGINT',pause);
+  process.on('SIGTERM',pause);
+  try {
+    const settings = () => {
+      try { return fingerprint(readFileSync(join(host.root, 'swarm.config.json'), 'utf8')); }
+      catch (error) { if (error.code !== 'ENOENT') throw error; return null; }
+    };
+    const initial = host.budget(), sources = host.index().hash, config = settings();
+    check(!initial.held, 'Settle pending charges before continuous work.');
+    const eligible = new Set(host.state.tasks.filter(t=>t.status==='queued').map(t=>t.id));
+    const batches = [];
+    const result = (reason,blocked) => ({reason,blocked,limitUSD:limit/1e6,batches,
+      applied:false,budget:host.budget()});
+    while (!stopped) {
+      const budget = host.budget();
+      if (budget.month !== initial.month || budget.held) return result('billing boundary');
+      const remaining = limit - (budget.used-initial.used);
+      if (remaining <= 0) return result('session limit');
+      const snapshot = host.index();
+      if (snapshot.hash !== sources || settings() !== config) return result('sources or settings changed');
+      const {preview} = prepareRolling(host,snapshot,host.state.revision,false,remaining);
+      if (previewOnly) {
+        const {token,editApproval,...details} = preview;
+        return {...details,limitUSD:limit/1e6,previewOnly:true,applied:false};
+      }
+      if (!preview.count) return result('no eligible work',preview.blocked);
+      const ids = preview.assignments.map(a=>a.id);
+      check(ids.every(id=>eligible.has(id)), 'Queue changed during continuous work.');
+      for(const id of ids) eligible.delete(id);
+      host.startRolling(preview.token,false,preview.confirmUSD,undefined,remaining);
+      await host.finished;
+      const status = rollingStatus(host);
+      batches.push({ids,counts:status.counts,reservedUSD:preview.reserveUSD});
+      if (status.stage !== 'finished' || ids.some(id=>host.task(id).status!=='review'))
+        return result('review required');
+    }
+    return result('paused');
+  } finally {
+    process.off('SIGINT',pause);
+    process.off('SIGTERM',pause);
+    session.close();
+  }
+}
 
 export function applyCLI(root, options, id, approval) {
   const preview = (m, revision) => {

@@ -118,7 +118,7 @@ export function select(tasks, phase, options) {
   return { groups, amount, blocked };
 }
 
-export function prepareRolling(m, index, revision = m.state.revision, canary = false) {
+export function prepareRolling(m, index, revision = m.state.revision, canary = false, ceiling = Infinity) {
   check(!m.run && !m.rechecking && !m.rolling, 'Finish the current run first.');
   const { settings, tasks } = m.state;
   const phase = m
@@ -128,6 +128,7 @@ export function prepareRolling(m, index, revision = m.state.revision, canary = f
     )?.id;
   const policy = m.project.rollout || {};
   const total = Math.min(
+    ceiling,
     canary ? Math.round((policy.canaryUSD ?? 2) * 1e6) : Infinity,
     Math.round(settings.cap * 1e6),
     allowance(m).available,

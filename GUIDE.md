@@ -365,6 +365,17 @@ Unversioned project settings remain supported. `--migrate` previews a move to `"
 
 ## Rolling queues
 
+For an operator at the terminal, a bounded foreground session can refill rolling batches without interactive prompts. Run from the target project:
+
+```sh
+swarm-studio . --preview-continuous-usd 5 --use-project-key
+swarm-studio . --continuous-usd 5 --use-project-key
+```
+
+The first command is free and shows the first batch only. **The second command authorizes spending immediately** on the current eligible queue, up to $5 total in this example. Omit `--use-project-key` to use normal credential preferences. This flag reads the selected project's saved credentials for this invocation only. No permissions are read from the project configuration and no Studio preferences change.
+
+Each refill respects the remaining session balance and all usual project, run, shared and task caps. Reservations use estimated worst-case charges; unused funds return to the session as charges settle. It stops at a full review inbox, changed sources or project configuration, a failed batch, pending charges, a month boundary, or no eligible work. Ctrl+C drains active work. It never applies edits, publishes, retries failed tasks or generates new tasks. Resolve existing reviews before starting if the inbox is full. The ordinary rolling preview and token workflow remains unchanged.
+
 Use **Budget & go → Keep workers busy → Save & preview** or run `swarm-studio ./app --rolling`. Explain the scope, recipients, estimated maximum, deferred work and review requirements. Only after approval of that exact plan, repeat with `--approve TOKEN`. Keep the process alive. One writer controls a project. Close its console before launching from the CLI or start from the console directly. The read-only MCP tools `rolling_status` and `rolling_preview` summarize progress and preview the first ten assignments. Inspect the full CLI preview before approval.
 
 The three monthly budgets and per-run maximum apply to the entire approved queue. Studio reserves the queue before work starts. Only ready tasks in the earliest unfinished phase qualify. Selection favors priority and prerequisites that unlock other work. A pending review or another selected task owns its files exclusively. Missing providers, shared files, dependencies and insufficient allowances leave tasks for a later preview. Approving one plan never authorizes new tasks, automatic application or another phase.

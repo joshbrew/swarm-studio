@@ -27,7 +27,7 @@ import { buildIndex } from './context.mjs';
 import { estimateJob } from './manager.mjs';
 import { check, readScope } from './proposals.mjs';
 
-import { rollingCLI, applyCLI } from './automation.mjs';
+import { rollingCLI, applyCLI, continuousCLI } from './automation.mjs';
 import { studioDefaults, withStudioReview } from './studio-defaults.mjs';
 import { hostDrill } from './host-drill.mjs';
 import { workerHost } from './hosts.mjs';
@@ -53,6 +53,9 @@ export function main(args = process.argv.slice(2)) {
     allowPositionals: true,
     options: {
       'confirm-usd': { type: 'string' },
+      'continuous-usd': { type: 'string' },
+      'preview-continuous-usd': { type: 'string' },
+      'use-project-key': { type: 'boolean' },
       canary: { type: 'boolean' },
       run: { type: 'boolean' },
       apply: { type: 'string' },
@@ -133,6 +136,7 @@ export function main(args = process.argv.slice(2)) {
       'Studio defaults: --defaults | --set-defaults none|skip-trial,auto-review,auto-approve,saved-keys\n' +
       'Preview: PROJECT --run [--approve TOKEN --confirm-usd AMOUNT [--approve-edits EDIT_TOKEN]]\n' +
       'Local edits: PROJECT --apply TASK [--approve TOKEN]\n\n' +
+      'Operator: PROJECT --preview-continuous-usd LIMIT (free) | --continuous-usd LIMIT (starts spending immediately, no edits) [--use-project-key]\n' +
       'Start here\n  swarm-studio --instructions     Assistant workflow\n  swarm-studio --guide [section]   List sections or read one\n  swarm-studio --paths            Locate the bundled examples and schema\n  swarm-studio --install-skill    Add the optional Codex skill\n  swarm-studio . --onboard        Inspect the current project\n  swarm-studio . --rehearse       Check the plan locally\n  swarm-studio . --open           Open the console\n\n' +
         'swarm-studio [--version] [--host-drill alias1,alias2] [--onboard | --summary | --history | --manifest BATCH] [--pin HASH] [--completion | --canary [--approve TOKEN] [--confirm-usd AMOUNT] | --stop-all | --billing FILE | --replan | --endurance | --stress | --scale | --rolling [--approve TOKEN] | --rolling-status | --pause-rolling] [--department ID with --set-budget USD] [--offline] [--readiness | --symbol NAME | --simulate USD,USD | --presets | --project-benchmark | --new-file PATH [--approve TOKEN]] [--doctor | --benchmark | --migrate [--approve TOKEN] | --rollback-migration [--approve TOKEN] | --audit BATCH [--approve TOKEN]] [--port NUMBER] [--budget-file PATH] [--set-budget USD] [--git] [--record] [--architecture | --optimize | --recipes | --diagnose | --brief | --headless id,id [--approve TOKEN] | --replay ID] [--bundle FILE | --restore-bundle FILE] [--checks trusted.json] [project ...] [--workspace file.json] [--monthly USD] [--env-file path] [--init | --check | --rehearse | --next | --health | --forecast | --mcp [--allow-queue] | --handoff | --report | --reruns | --stats | --template | --reviews [--task id] | --open]',
     );
@@ -154,6 +158,8 @@ export function main(args = process.argv.slice(2)) {
   check(
     [
       v.rolling,
+      v['continuous-usd'] !== undefined,
+      v['preview-continuous-usd'] !== undefined,
       v.run,
       v.apply,
       v.canary,
@@ -229,6 +235,9 @@ export function main(args = process.argv.slice(2)) {
   check(v['approve-edits'] === undefined || ((v.run || v.rolling) && v.approve && v['approve-edits']),
     'Use --approve-edits with an approved rolling run.');
   const studio = studioDefaults();
+  check(!v['use-project-key'] || v['continuous-usd'] !== undefined || v['preview-continuous-usd'] !== undefined,
+    'Use --use-project-key only with a continuous session or its preview.');
+  if (v['use-project-key']) studio['saved-keys'] = true;
   const automation = {studio, credentials:studio['saved-keys'] ? credentialStore() : undefined};
   check(
     [v.billing, v.simulate, v.symbol, v['new-file']].every((x) => x !== ''),
@@ -274,6 +283,14 @@ export function main(args = process.argv.slice(2)) {
     return (v.stress ? stress() : scaleBenchmark())
       .then((x) => console.log(JSON.stringify(x)))
       .catch(fail);
+  const continuous = v['continuous-usd'] ?? v['preview-continuous-usd'];
+  if (continuous !== undefined) {
+    check(roots.length === 1 && positionals.length === 1 && !v.workspace && !v['confirm-usd'],
+      'Specify one explicit project and a session spending limit.');
+    return continuousCLI(roots[0], {env,monthly,...automation,checks:v.checks,record:v.record},
+      continuous, v['preview-continuous-usd'] !== undefined)
+      .then(result => console.log(JSON.stringify(result))).catch(fail);
+  }
   if (v.apply) {
     check(roots.length === 1, 'Select one project for --apply.');
     return console.log(JSON.stringify(applyCLI(roots[0], {env, monthly, studio, checks:v.checks}, v.apply, v.approve)));

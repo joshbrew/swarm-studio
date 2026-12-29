@@ -1995,7 +1995,52 @@ test('simple budget · live MCP can draft but cannot launch or overwrite a runni
   m.close();
 });
 
-import { rollingCLI, applyCLI } from '../src/automation.mjs';
+import { rollingCLI, applyCLI, continuousCLI } from '../src/automation.mjs';
+
+test('continuous · explicit session limit, no implicit edits, bounded refills', async t=>{
+  const paid={...opts,providers:{default:{...local,rates:[1,2]}},rollout:{confirmUSD:0}};
+  const ref=setup(t,paid);
+  const p=await continuousCLI(ref,{worker},'1',true);
+  assert.equal(p.count,2);
+  assert.equal(p.token,undefined);
+  const cap=p.assignments[0].reserveUSD;
+  const root=setup(t,{...paid,limits:{cap}});
+  const dry=JSON.parse(execFileSync(process.execPath,[cli,root,'--preview-continuous-usd','1']));
+  assert.equal(dry.count,1);
+  assert.equal(dry.previewOnly,true);
+  const r=await continuousCLI(root,{worker},'1');
+  assert.equal(r.batches.length,2);
+  assert.equal(r.applied,false);
+  assert.equal(readFileSync(join(root,'src/a.js'),'utf8'),text);
+  const single=await continuousCLI(ref,{worker},cap.toFixed(6));
+  assert.equal(single.batches.length,1);
+  assert(single.budget.used>0 && single.budget.used<=Math.round(cap*1e6));
+});
+
+test('continuous · bad limits, review backlog and failures stop dispatch',async t=>{
+  const root=rollingFixture(t,3,{rollout:{reviewBacklog:1}});
+  for(const amount of ['','-1','0','NaN','1e5','1.3456789'])
+    await assert.rejects(continuousCLI(root,{worker},amount),/positive USD/);
+  const result=await continuousCLI(root,{worker},'2');
+  assert.equal(result.batches.length,1);
+  assert.equal(result.blocked['waiting for reviews'],2);
+  const fail=await continuousCLI(rollingFixture(t,3,{rollout:{reviewBacklog:1}}),
+    {worker:async()=>{throw Error('test stop')}},'2');
+  assert.equal(fail.batches.length,1);
+  assert.equal(fail.reason,'review required');
+});
+
+test('continuous · stop on changed source before a refill',async t=>{
+  const paid={...opts,providers:{default:{...local,rates:[1,2]}}};
+  const plan=await continuousCLI(setup(t,paid),{worker},'1',true);
+  const root=setup(t,{...paid,limits:{cap:plan.assignments[0].reserveUSD}});
+  const result=await continuousCLI(root,{worker:async (...args)=>{
+    writeFileSync(join(root,'src/b.js'),text+'// changed externally');
+    return worker(...args);
+  }},'1');
+  assert.equal(result.batches.length,1);
+  assert.equal(result.reason,'sources or settings changed');
+});
 import { studioDefaults } from '../src/studio-defaults.mjs';
 
 test('studio defaults · private preferences survive reopening and cannot enable unreviewed writes', (t) => {

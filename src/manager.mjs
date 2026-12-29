@@ -834,10 +834,10 @@ export class Manager {
     if (!trial) confirmCost(this, plan.amount, confirmUSD);
     this.finished = this.#launch(ids, trial, index, plan);
   }
-  startRolling(token, canary = false, confirmUSD, editApproval) {
+  startRolling(token, canary = false, confirmUSD, editApproval, ceiling = Infinity) {
     this.writable();
     const index = this.index(),
-      plan = prepareRolling(this, index, this.state.revision, canary);
+      plan = prepareRolling(this, index, this.state.revision, canary, ceiling);
     const { preview, groups } = plan;
     check(
       preview.count && preview.token === token,
