@@ -28,7 +28,7 @@ import { connectLimits, taskBook } from './limits.mjs';
 import { retention } from './retention.mjs';
 import { difficulty, optimize, architecture, recipes } from './advisor.mjs';
 import { dispatchBatch, fuse, unmerge, discover } from './coordination.mjs';
-import { revalidate, rebase, anchors, recoverIncomplete } from './revalidate.mjs';
+import { revalidate, rebase, anchors, recoverIncomplete, incompleteBatchReason } from './revalidate.mjs';
 import { branch } from './branch.mjs';
 import { plugins } from './assurance.mjs';
 import { evidence, remember, lessonsFor, recommend, specialist, specialists } from './learning.mjs';
@@ -1101,7 +1101,7 @@ export class Manager {
     }
     const controller = new AbortController();
     this.controllers.set(run.batch, controller);
-    let report = { passed: false, checks: [], reason: 'Review the incomplete batch and requeue.' };
+    let report = { passed: false, checks: [], reason: incompleteBatchReason };
     try {
       if (!run.stopping && reviewed.every((id) => this.task(id).status === 'checking')) {
         run.stage = 'Combined checks';

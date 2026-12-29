@@ -5,6 +5,8 @@ import { regression } from './assurance.mjs';
 import { consistencyChecks } from './planning.mjs';
 import { integrate } from './execution.mjs';
 
+export const incompleteBatchReason = 'Review the incomplete batch and requeue.';
+
 // Reuse paid reviews only for unchanged inputs. Never regenerate or apply edits here.
 export function revalidate(m, id, holdOne = false, rebaseRequest = null) {
   return recheck(m, id, holdOne, rebaseRequest);
@@ -15,7 +17,7 @@ export function revalidate(m, id, holdOne = false, rebaseRequest = null) {
 // select a subset of a combined verdict. No new model calls or applied edits.
 export async function recoverIncomplete(m, id) {
   const batch = m.task(id).batch;
-  const reason = 'Review the incomplete batch and requeue.';
+  const reason = incompleteBatchReason;
   check(m.project.recoverIndependent && !m.project.finalReviewer && !m.project.finalProfile &&
     !m.budget().held && batch?.passed === false && batch.reason === reason &&
     !batch.result && !batch.checks.length && batch.ids.includes(id),
@@ -35,7 +37,7 @@ export async function recoverIncomplete(m, id) {
       !t.batch.passed && !t.batch.result && !t.batch.checks.length &&
       JSON.stringify(t.batch.ids) === JSON.stringify(batch.ids) &&
       !a.stalled && a.reports.every(r => r.decision === 'approve') &&
-      a.checks.length === m.checkCount && a.checks.every(c => c.pass && !c.deferred) &&
+      a.checks.length === m.checkCount && a.checks.every(c => c.pass && !c.deferred && !c.flaky) &&
       a.contextStamp === inputStamp(index, [...t.files, ...(row.references || [])]) &&
       (!m.checkCount || a.indexHash === index.hash),
       'Requires passing individual reviews and unchanged inputs.');
@@ -128,7 +130,7 @@ async function recheck(m, id, holdOne, rebaseRequest, recovery = null) {
     const combined = await integrate(m, { ids: tasks.map((t) => t.id), index, checkHash }, controller);
     check(combined.passed, 'Combined checks failed.');
     if (rebaseRequest || recovery)
-      check(!combined.checks.some(c => c.deferred) && queue.every(({t, saved}) =>
+      check(!combined.checks.some(c => c.deferred || (recovery && c.flaky)) && queue.every(({t, saved}) =>
         JSON.stringify(snapshot(m.scope(t))) === JSON.stringify(saved.hashes)),
         'Incomplete checks or changed inputs during group recheck.');
     check(
@@ -166,7 +168,8 @@ async function recheck(m, id, holdOne, rebaseRequest, recovery = null) {
       subject.note = 'Held out of combined review. Revise before applying.';
       m.outcome(subject, 'changes');
     }
-    m.save(holdOne ? 'Held ' + id + ' and rechecked remaining proposals' : 'Revalidated ' + id + ' locally');
+    m.save(recovery ? 'Recovered for review after local checks: ' + ids.join(', ') :
+      holdOne ? 'Held ' + id + ' and rechecked remaining proposals' : 'Revalidated ' + id + ' locally');
     return { ids, spentUSD: 0, ...(holdOne ? { held: id } : {}) };
   } finally {
     m.rechecking = false;
