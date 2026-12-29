@@ -6,12 +6,25 @@ import { consistencyChecks } from './planning.mjs';
 import { integrate } from './execution.mjs';
 
 // Reuse paid reviews only for unchanged inputs. Never regenerate or apply edits here.
-export async function revalidate(m, id) {
-  const tasks = m.group(m.task(id));
+export async function revalidate(m, id, holdOne = false) {
+  const subject = m.task(id);
+  const group = m.group(subject);
   check(
-    tasks.every((t) => t.status === 'review'),
+    group.every((t) => t.status === 'review'),
     'Only approved proposals awaiting local review can be rechecked.',
   );
+  // Never transfer a paid combined verdict to a different set of proposals.
+  // The held member loses its batch and cannot be applied on its own.
+  if (holdOne) {
+    check(
+      group.length > 1 && group.includes(subject) && !m.project.finalProfile &&
+        !m.project.finalReviewer && !m.budget().held &&
+        group.every(t => !t.integrated && t.batch?.passed && !t.batch.result &&
+          JSON.stringify(t.batch.ids) === JSON.stringify(subject.batch.ids)),
+      'Hold requires one locally checked review batch without a combined model verdict.',
+    );
+  }
+  const tasks = holdOne ? group.filter(t => t !== subject) : group;
   const index = m.index(),
     checkHash = checkSnapshot(m.root, m.checks)?.hash;
   const controller = new AbortController();
@@ -37,7 +50,7 @@ export async function revalidate(m, id) {
   });
   m.rechecking = true;
   try {
-    for (const t of tasks) t.recheckPending = true;
+    for (const t of group) t.recheckPending = true;
     m.save('Running local checks again');
     for (const { t, saved, sources } of queue) {
       const changes = await validate(sources, saved.proposal);
@@ -65,13 +78,24 @@ export async function revalidate(m, id) {
       'Files changed during verification. Check again.',
     );
     for (const { t, saved } of queue) atomic(m.artifact(t.attempt), JSON.stringify(saved));
+    const ids = tasks.map(t => t.id);
     for (const { t } of queue) {
-      if (t.batch) t.batch.checks = combined.checks;
+      if (t.batch) {
+        t.batch.checks = combined.checks;
+        if (holdOne) t.batch.ids = ids;
+      }
       delete t.recheckPending;
       t.note = 'Local checks passed again. Review before applying.';
     }
-    m.save('Revalidated ' + id + ' locally');
-    return { ids: tasks.map((t) => t.id), spentUSD: 0 };
+    if (holdOne) {
+      delete subject.batch;
+      delete subject.recheckPending;
+      subject.status = 'changes';
+      subject.note = 'Held out of combined review. Revise before applying.';
+      m.outcome(subject, 'changes');
+    }
+    m.save(holdOne ? 'Held ' + id + ' and rechecked remaining proposals' : 'Revalidated ' + id + ' locally');
+    return { ids, spentUSD: 0, ...(holdOne ? { held: id } : {}) };
   } finally {
     m.rechecking = false;
   }

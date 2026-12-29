@@ -1574,6 +1574,7 @@ export class Manager {
     if (action === 'cleanup') return retention(this, data.days, data.approval);
     if (action === 'rebase') return rebase(this, data);
     if (action === 'revalidate') return revalidate(this, data.id);
+    if (action === 'holdAndRecheck') return revalidate(this, data.id, true);
     if (action === 'gitPreview' || action === 'gitCommit')
       return branch(this, data, action === 'gitCommit');
     if (action === 'remember') return remember(this, data);
