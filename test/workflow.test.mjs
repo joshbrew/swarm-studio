@@ -1167,6 +1167,23 @@ test('regression proof requires the expected failure with just new tests, then a
   }
   m.close();
 });
+test('headless preview reports an open console without taking its lock', async (t) => {
+  const { headless } = await import('../src/automation.mjs');
+  const root = setup(t);
+  const owner = new Manager(root, { worker });
+  try {
+    const preview = await headless(root, { worker }, ['a']);
+    assert.equal(preview.queueLocked, true);
+    assert.equal(preview.workers, 1);
+    assert.deepEqual(preview.workerLimits, []);
+    assert.equal(preview.ready, false);
+    await assert.rejects(headless(root, { worker }, ['a'], preview.approval), /other Swarm Studio/);
+    owner.lock.assert();
+  } finally {
+    owner.close();
+  }
+  assert.equal((await headless(root, { worker }, ['a'])).queueLocked, false);
+});
 test('headless execution requires fresh approval and leaves review to the operator', async (t) => {
   const { headless } = await import('../src/automation.mjs');
   const root = setup(t);
@@ -1438,6 +1455,18 @@ test('review cannot be applied after a dependency changes, even without trusted 
   writeFileSync(join(root, 'src/b.js'), text + '// changed');
   await assert.rejects(m.command('revalidate', { id: 'a' }), /dependency/);
   assert.throws(() => m.command('apply', { id: 'a' }), /dependency/);
+  const preview = await m.command('rebase', { id: 'a' });
+  assert.equal(preview.dependencyOnly, true);
+  writeFileSync(join(root, 'src/b.js'), text + '// changed again');
+  await assert.rejects(m.command('rebase', { id: 'a', token: preview.token }), /Preview/);
+  const { token } = await m.command('rebase', { id: 'a' });
+  await m.command('rebase', { id: 'a', token });
+  assert.equal(m.task('a').status, 'review');
+  assert.match(readFileSync(join(root, 'src/a.js'), 'utf8'), /old/);
+  assert.equal(m.state.ledger.length, 1);
+  await assert.rejects(m.command('rebase', { id: 'a' }), /No changed/);
+  m.command('apply', { id: 'a' });
+  assert.match(readFileSync(join(root, 'src/a.js'), 'utf8'), /new/);
   m.close();
 });
 test('new project allowances below the normal per-run cap work without special configuration', (t) => {
@@ -3205,6 +3234,12 @@ test('finish · review routing preserves dependencies, independent checks and se
   m.close();
 });
 test('finish · review backlog and exposure throttle all production previews', async (t) => {
+  const { headless } = await import('../src/automation.mjs');
+  const root = setup(t, { ...opts, rollout: { reviewBacklog: 1 } });
+  const preview = await headless(root, { worker }, ['a', 'b']);
+  assert.equal(preview.ready, false);
+  assert.equal(preview.backlogBlocked, true);
+  assert.equal(preview.teamBlocked, false);
   const m = new Manager(setup(t, { ...opts, rollout: { reviewBacklog: 1, riskUSD: 1 } }), { worker });
   assert.equal(m.plan(['a', 'b'], false).backlogBlocked, true);
   assert.equal(m.command('rollingPreview').count, 1);

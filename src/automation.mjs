@@ -1,6 +1,7 @@
 import { check, fingerprint } from './proposals.mjs';
 import { work } from './execution.mjs';
 import { workspace } from './index.mjs';
+import { queueLocked } from './recovery.mjs';
 
 // Replay the individual editor and review pipeline. No billing, tools, scripts or queue changes.
 export async function replay(m, id) {
@@ -73,6 +74,7 @@ export async function headless(root, options, ids, approval) {
   const m = inspect();
   // A writer increments the queue revision exactly once when it acquires the lock.
   const plan = m.plan(ids, false, m.index(), m.state.revision + 1);
+  const locked = queueLocked(m.dir);
   const preview = {
     ids,
     expiresAt: plan.expiresAt,
@@ -82,7 +84,12 @@ export async function headless(root, options, ids, approval) {
     limits: { ...m.state.settings, poolMonthly: plan.poolMonthly, sharedMonthly: m.overall() },
     reserveUSD: plan.amount / 1e6,
     overCap: plan.overCap,
-    ready: plan.enough && !plan.missingKeys.length && !plan.missingModels.length,
+    backlogBlocked: plan.backlogBlocked,
+    teamBlocked: plan.teamBlocked,
+    workers: plan.allocation.workers,
+    workerLimits: plan.allocation.reasons,
+    queueLocked: locked,
+    ready: !locked && plan.enough && !plan.missingKeys.length && !plan.missingModels.length,
     missingKeys: plan.missingKeys,
     missingModels: plan.missingModels,
     conflicts: plan.conflicts,
@@ -126,6 +133,7 @@ export async function headless(root, options, ids, approval) {
     autoSplit: !!m.project.autoSplit,
   };
   if (approval === undefined) return preview;
+  check(!locked, 'Close the other Swarm Studio console for this project before running headless.');
   check(
     approval === preview.approval && preview.ready,
     'Preview the current headless plan and explicitly approve its exact token.',

@@ -16,6 +16,28 @@ function regular(path) {
   check(st.isFile() && st.nlink === 1, 'Linked state file. Check the queue folder.');
   return readFileSync(path, 'utf8');
 }
+function deadOwner(previous) {
+  const { host, pid } = JSON.parse(previous);
+  if (host !== hostname() || !Number.isSafeInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return false;
+  } catch (e) {
+    return e.code === 'ESRCH';
+  }
+}
+
+// Advisory only. Never recover or modify a lock from a read-only preview.
+export function queueLocked(dir) {
+  const file = join(dir, 'console.lock');
+  if (existsSync(file + '.recover')) return true;
+  try {
+    return !deadOwner(regular(file));
+  } catch (e) {
+    return e.code !== 'ENOENT';
+  }
+}
+
 export function acquire(dir, name = 'console.lock') {
   const file = join(dir, name),
     guard = file + '.recover';
@@ -35,16 +57,8 @@ export function acquire(dir, name = 'console.lock') {
   writeFileSync(temp, owner, { flag: 'wx', mode: 0o600 });
   try {
     if (existsSync(file)) {
-      const previous = regular(file),
-        { host, pid } = JSON.parse(previous);
-      check(host === hostname() && Number.isSafeInteger(pid) && pid > 0, conflict);
-      let dead = false;
-      try {
-        process.kill(pid, 0);
-      } catch (e) {
-        dead = e.code === 'ESRCH';
-      }
-      check(dead, conflict);
+      const previous = regular(file);
+      check(deadOwner(previous), conflict);
       writeFileSync(guard, owner, { flag: 'wx', mode: 0o600 });
       try {
         check(regular(file) === previous, conflict);

@@ -105,8 +105,15 @@ export async function rebase(m, { id, token }) {
   );
   const { proposal } = saved;
   const hashes = snapshot(sources);
+  // A sibling proposal can change an import without touching any edit anchor.
+  // Require the same explicit rebase, fresh checks and manual review as for
+  // unrelated edits in an assigned file. Do not accept missing legacy stamps.
+  const dependencyOnly =
+    JSON.stringify(hashes) === JSON.stringify(saved.hashes) &&
+    !!saved.dependencyStamp &&
+    saved.dependencyStamp !== inputStamp(index, t.files);
   check(
-    proposal.edits.length && JSON.stringify(hashes) !== JSON.stringify(saved.hashes),
+    proposal.edits.length && (dependencyOnly || JSON.stringify(hashes) !== JSON.stringify(saved.hashes)),
     'No changed sources to rebase.',
   );
   check(
@@ -117,7 +124,7 @@ export async function rebase(m, { id, token }) {
   const digest = fingerprint(
     JSON.stringify([m.root, t.attempt, m.state.revision, hashes, index.hash, proposal]),
   );
-  if (token === undefined) return { token: digest, files: [...changes.keys()] };
+  if (token === undefined) return { token: digest, files: [...changes.keys()], dependencyOnly };
   check(token === digest, 'Preview the rebase again.');
   m.rechecking = true;
   try {
