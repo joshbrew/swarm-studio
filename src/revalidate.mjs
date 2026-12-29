@@ -6,7 +6,7 @@ import { consistencyChecks } from './planning.mjs';
 import { integrate } from './execution.mjs';
 
 // Reuse paid reviews only for unchanged inputs. Never regenerate or apply edits here.
-export async function revalidate(m, id, holdOne = false) {
+export async function revalidate(m, id, holdOne = false, rebaseRequest = null) {
   const subject = m.task(id);
   const group = m.group(subject);
   check(
@@ -15,19 +15,20 @@ export async function revalidate(m, id, holdOne = false) {
   );
   // Never transfer a paid combined verdict to a different set of proposals.
   // The held member loses its batch and cannot be applied on its own.
-  if (holdOne) {
+  if (holdOne || rebaseRequest) {
     check(
       group.length > 1 && group.includes(subject) && !m.project.finalProfile &&
         !m.project.finalReviewer && !m.budget().held &&
         group.every(t => !t.integrated && t.batch?.passed && !t.batch.result &&
           JSON.stringify(t.batch.ids) === JSON.stringify(subject.batch.ids)),
-      'Hold requires one locally checked review batch without a combined model verdict.',
+      'Requires one locally checked review batch without a combined model verdict.',
     );
   }
   const tasks = holdOne ? group.filter(t => t !== subject) : group;
   const index = m.index(),
     checkHash = checkSnapshot(m.root, m.checks)?.hash;
   const controller = new AbortController();
+  const changed = [];
   const queue = tasks.map((t) => {
     const saved = m.readArtifact(t.attempt),
       sources = m.scope(t);
@@ -36,18 +37,32 @@ export async function revalidate(m, id, holdOne = false) {
       saved.policy === m.policy(t) && saved.checkHash === checkHash,
       'Review rules or check inputs changed. Request fresh review.',
     );
-    check(
-      JSON.stringify(snapshot(sources)) === JSON.stringify(saved.hashes) &&
-        saved.dependencyStamp === inputStamp(index, t.files),
-      'An assigned file or dependency changed. Request fresh review.',
-    );
-    const stamp = inputStamp(index, [...t.files, ...(row?.references || [])]);
-    if (stamp !== saved.contextStamp) {
-      saved.contextStamp = stamp;
-      t.recheckedReferences = row?.references || [];
+    const hashes = snapshot(sources), dependencyStamp = inputStamp(index, t.files);
+    if (rebaseRequest)
+      check(row && !m.project.reviewers.length && !saved.reports?.length && saved.dependencyStamp,
+        'Only local review batches with recorded dependencies can be rebased.');
+    if (JSON.stringify(hashes) !== JSON.stringify(saved.hashes) || saved.dependencyStamp !== dependencyStamp) {
+      check(rebaseRequest, 'An assigned file or dependency changed. Request fresh review.');
+      check(saved.proposal.edits.length &&
+        JSON.stringify(anchors(sources, saved.proposal)) === JSON.stringify(saved.anchors),
+        'Text near the proposed edit changed. Request fresh review.');
+      changed.push(t.id);
+      Object.assign(saved, { hashes, dependencyStamp, rebased: true });
     }
-    return { t, saved, sources };
+    const stamp = inputStamp(index, [...t.files, ...(row?.references || [])]);
+    const references = stamp !== saved.contextStamp ? row?.references || [] : null;
+    saved.contextStamp = stamp;
+    return { t, saved, sources, references, row };
   });
+  if (rebaseRequest) {
+    check(changed.length, 'No changed sources to rebase.');
+    const token = fingerprint(JSON.stringify([m.root, id, m.state.revision, index.hash, checkHash,
+      changed, queue.map(({t, saved}) => [t.id, t.attempt, saved.policy, saved.hashes,
+        saved.dependencyStamp, saved.contextStamp, saved.proposal])]));
+    if (rebaseRequest.token === undefined)
+      return { ids: tasks.map(t => t.id), changed, token };
+    check(token === rebaseRequest.token, 'Preview the group rebase again.');
+  }
   m.rechecking = true;
   try {
     for (const t of group) t.recheckPending = true;
@@ -62,7 +77,7 @@ export async function revalidate(m, id, holdOne = false) {
           ...(await verify(m, index, changes, checkHash, controller.signal, false, false, t.testFiles)),
         );
       check(
-        checks.every((c) => c.pass) && checks.length === m.checkCount,
+        checks.every((c) => c.pass && (!rebaseRequest || !c.deferred)) && checks.length === m.checkCount,
         'Local recheck failed for ' +
           t.id +
           ' · ' +
@@ -73,19 +88,29 @@ export async function revalidate(m, id, holdOne = false) {
     }
     const combined = await integrate(m, { ids: tasks.map((t) => t.id), index, checkHash }, controller);
     check(combined.passed, 'Combined checks failed.');
+    if (rebaseRequest)
+      check(!combined.checks.some(c => c.deferred) && queue.every(({t, saved}) =>
+        JSON.stringify(snapshot(m.scope(t))) === JSON.stringify(saved.hashes)),
+        'Incomplete checks or changed inputs during group rebase.');
     check(
       m.index().hash === index.hash && checkSnapshot(m.root, m.checks)?.hash === checkHash,
       'Files changed during verification. Check again.',
     );
     for (const { t, saved } of queue) atomic(m.artifact(t.attempt), JSON.stringify(saved));
     const ids = tasks.map(t => t.id);
-    for (const { t } of queue) {
+    for (const { t, references, row, saved } of queue) {
+      if (references) t.recheckedReferences = references;
+      if (rebaseRequest) {
+        row.checks = saved.checks.map(({ name, pass, ms, proved }) => ({ name, pass, ms, proved }));
+        markEvidence(row, coverage(t, m.checks, saved.checks));
+      }
       if (t.batch) {
         t.batch.checks = combined.checks;
         if (holdOne) t.batch.ids = ids;
       }
       delete t.recheckPending;
-      t.note = 'Local checks passed again. Review before applying.';
+      t.note = rebaseRequest ? 'Rebased locally. Review surrounding changes before applying.' :
+        'Local checks passed again. Review before applying.';
     }
     if (holdOne) {
       delete subject.batch;

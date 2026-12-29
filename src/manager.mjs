@@ -1573,6 +1573,7 @@ export class Manager {
     if (action === 'unmerge') return unmerge(this, data.id);
     if (action === 'cleanup') return retention(this, data.days, data.approval);
     if (action === 'rebase') return rebase(this, data);
+    if (action === 'rebaseGroup') return revalidate(this, data.id, false, data);
     if (action === 'revalidate') return revalidate(this, data.id);
     if (action === 'holdAndRecheck') return revalidate(this, data.id, true);
     if (action === 'gitPreview' || action === 'gitCommit')

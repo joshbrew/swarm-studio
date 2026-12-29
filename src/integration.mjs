@@ -69,10 +69,14 @@ export async function combine(m, { ids, token }) {
       m.apply(group[0], group);
       const written = m.index().hash;
       await checks(m, plan);
+      // File and byte limits apply to each assignment, not their union.
+      // Reread through the original scopes, including link and content checks.
+      const actual = new Map();
+      for (const task of group)
+        for (const [file, text] of m.scope(task)) actual.set(file, text);
       check(
         written === m.index().hash &&
-          JSON.stringify(snapshot(m.scope({ files: view.files }))) ===
-            JSON.stringify(snapshot(combined)),
+          view.files.every(file => actual.get(file) === combined.get(file)),
         'Source changed during integration.',
       );
       for (const t of group) t.integrated = view.ids;
