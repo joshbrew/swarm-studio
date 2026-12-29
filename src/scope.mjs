@@ -40,7 +40,7 @@ export function permitted(profiles, name) {
     (p) => !p.files || p.files.some((f) => (f.endsWith('/') ? name.startsWith(f) : name === f)),
   );
 }
-function canSearch(worker) {
+export function canSearch(worker) {
   return [worker, ...(worker.chain || [])].every(
     (p) => !p.permissions || p.permissions.stages.includes('search'),
   );
@@ -114,7 +114,7 @@ export function contextPreview(m, id) {
     worker: assignment.profile.name,
     searchable: [...index.sources.keys()],
     refinement: t.refine ? body(planner(assignment)) : undefined,
-    planning: hasReferences(sources, index) ? body(scout(assignment, sources, index)) : undefined,
+    planning: hasReferences(sources, index, assignment) ? body(scout(assignment, sources, index)) : undefined,
     editor: body(requestBody(assignment, excerpts(assignment, sources))),
     reviewers: reviewTeam(m.project, t).map((r) => ({ profile: r.profile.name, originals: t.files })),
     combined: m.project.finalReviewer,

@@ -1,0 +1,18 @@
+{
+  "scripts": [
+    {
+      "name": "tinybuild",
+      "script": "tinybuild.mjs",
+      "workerTasks": [
+        "intercept-thrust",
+        "intercept-recall",
+        "intercept-readout",
+        "reef-opening",
+        "923f0576-ec95-43bf-9392-8c6dcc54f3c8",
+        "c193f5fc-2021-4d14-ba9c-eb573307b742",
+        "shift-rim"
+      ]
+    }
+  ],
+  "timeout": 30000
+}

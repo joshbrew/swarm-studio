@@ -50,6 +50,7 @@ import {
 import { bind, blockers, guidance, findings, template, validateGraph } from './workflow.mjs';
 import {
   routing,
+  canSearch,
   contextPreview,
   redactor,
   scoped,
@@ -88,11 +89,24 @@ const message = (e) =>
   e.code || sensitive(e.message)
     ? 'Local file or network operation failed. Check the console folder and connection.'
     : e.message;
+export function workerToolPicker(project, policy) {
+  const tools = policy?.scripts.filter(s=>s.workerTasks) ?? [];
+  return task => {
+    if (!tools.length) return;
+    const worker = project.route?.(task) ?? project.primary;
+    if (!canSearch(worker)) return;
+    const profiles = recipients(project, worker, task);
+    const allowed = tools.filter(s => s.workerTasks.includes(task.id) && allowTools(profiles,s.name));
+    return allowed.length ? allowed.map(s=>s.name) : undefined;
+  };
+}
+
 export function estimateJob(task, sources, index, project, trial, tasks = []) {
   enforce(project, task);
   const reviewers = reviewTeam(project, task);
   const assignment = {
     ...task,
+    workerTools: project.workerTools?.(task),
     reviewLead: project.lead?.(task),
     concepts: project.concepts,
     adaptiveContext: project.rollout?.adaptiveContext,
@@ -202,6 +216,7 @@ export class Manager {
       this.checks ??= { timeout: 60000, scripts: [], inputs: [] };
       this.checkCount++;
     }
+    this.project.workerTools = workerToolPicker(this.project,this.checks);
     this.project.tools = (t) =>
       this.plugins.context(t, (name) =>
         allowTools(recipients(this.project, this.project.route(t), t), name),
@@ -507,6 +522,7 @@ export class Manager {
   assignment(task) {
     return {
       ...task,
+      workerTools: this.project.workerTools(task),
       reviewLead: this.project.lead?.(task),
       concepts: this.project.concepts,
       adaptiveContext: this.project.rollout?.adaptiveContext,
@@ -875,6 +891,13 @@ export class Manager {
       try {
         for (const group of groups) {
           if (this.rolling.pause || current !== month()) break;
+          // Only continuous sessions supply a finite ceiling. Recheck the
+          // approved snapshot before committing any subsequent group.
+          if (Number.isFinite(ceiling) && group !== groups[0] &&
+              checkSnapshot(this.root, this.checks)?.hash !== group.checkHash) {
+            this.rolling.pause = true;
+            break;
+          }
           this.rolling.future -= group.amount;
           await this.#launch(
             group.jobs.map((j) => j.id),
@@ -882,6 +905,11 @@ export class Manager {
             index,
             group,
           );
+          if (Number.isFinite(ceiling) &&
+              (this.budget().held || group.tasks.some(task => task.status !== 'review'))) {
+            this.rolling.pause = true;
+            break;
+          }
         }
         complete = !this.rolling.pause && current === month();
       } finally {

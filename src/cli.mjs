@@ -8,7 +8,7 @@ import { doctor, benchmark, migrate } from './lab.mjs';
 import { architecture, optimize, recipes } from './advisor.mjs';
 import { diagnose } from './providers.mjs';
 import { setBudget } from './budget.mjs';
-import { headless, replay } from './automation.mjs';
+import { delegateCLI, headless, replay } from './automation.mjs';
 import { briefing } from './insights.mjs';
 import { exportBundle, restoreBundle } from './portable.mjs';
 import { serve } from './mcp.mjs';
@@ -24,7 +24,8 @@ import { readFileSync, realpathSync, writeFileSync, existsSync } from 'node:fs';
 import { nextBatches, pendingReviews } from './handoff.mjs';
 import { workspace, consoleServer, projectConfig, fileCatalog, providerProfiles } from './index.mjs';
 import { buildIndex } from './context.mjs';
-import { estimateJob } from './manager.mjs';
+import { estimateJob, workerToolPicker } from './manager.mjs';
+import { loadChecks } from './verify.mjs';
 import { check, readScope } from './proposals.mjs';
 
 import { rollingCLI, applyCLI, continuousCLI } from './automation.mjs';
@@ -56,6 +57,7 @@ export function main(args = process.argv.slice(2)) {
       'continuous-usd': { type: 'string' },
       'preview-continuous-usd': { type: 'string' },
       'use-project-key': { type: 'boolean' },
+      delegate: { type: 'string' },
       canary: { type: 'boolean' },
       run: { type: 'boolean' },
       apply: { type: 'string' },
@@ -136,6 +138,8 @@ export function main(args = process.argv.slice(2)) {
       'Studio defaults: --defaults | --set-defaults none|skip-trial,auto-review,auto-approve,saved-keys\n' +
       'Preview: PROJECT --run [--approve TOKEN --confirm-usd AMOUNT [--approve-edits EDIT_TOKEN]]\n' +
       'Local edits: PROJECT --apply TASK [--approve TOKEN]\n\n' +
+      'Offload: PROJECT --delegate JSON (or - for stdin; queues or drafts, no spending)\n' +
+      'Worker tools: PROJECT --rolling [--use-project-key] [--checks /trusted/policy.json]\n' +
       'Operator: PROJECT --preview-continuous-usd LIMIT (free) | --continuous-usd LIMIT (starts spending immediately, no edits) [--use-project-key]\n' +
       'Start here\n  swarm-studio --instructions     Assistant workflow\n  swarm-studio --guide [section]   List sections or read one\n  swarm-studio --paths            Locate the bundled examples and schema\n  swarm-studio --install-skill    Add the optional Codex skill\n  swarm-studio . --onboard        Inspect the current project\n  swarm-studio . --rehearse       Check the plan locally\n  swarm-studio . --open           Open the console\n\n' +
         'swarm-studio [--version] [--host-drill alias1,alias2] [--onboard | --summary | --history | --manifest BATCH] [--pin HASH] [--completion | --canary [--approve TOKEN] [--confirm-usd AMOUNT] | --stop-all | --billing FILE | --replan | --endurance | --stress | --scale | --rolling [--approve TOKEN] | --rolling-status | --pause-rolling] [--department ID with --set-budget USD] [--offline] [--readiness | --symbol NAME | --simulate USD,USD | --presets | --project-benchmark | --new-file PATH [--approve TOKEN]] [--doctor | --benchmark | --migrate [--approve TOKEN] | --rollback-migration [--approve TOKEN] | --audit BATCH [--approve TOKEN]] [--port NUMBER] [--budget-file PATH] [--set-budget USD] [--git] [--record] [--architecture | --optimize | --recipes | --diagnose | --brief | --headless id,id [--approve TOKEN] | --replay ID] [--bundle FILE | --restore-bundle FILE] [--checks trusted.json] [project ...] [--workspace file.json] [--monthly USD] [--env-file path] [--init | --check | --rehearse | --next | --health | --forecast | --mcp [--allow-queue] | --handoff | --report | --reruns | --stats | --template | --reviews [--task id] | --open]',
@@ -158,6 +162,7 @@ export function main(args = process.argv.slice(2)) {
   check(
     [
       v.rolling,
+      v.delegate !== undefined,
       v['continuous-usd'] !== undefined,
       v['preview-continuous-usd'] !== undefined,
       v.run,
@@ -219,6 +224,19 @@ export function main(args = process.argv.slice(2)) {
     'Use --task with --reviews and a valid task ID.',
   );
   check(!v['allow-queue'] || v.mcp, 'Use --allow-queue with --mcp.');
+  if (v.delegate !== undefined) {
+    check(positionals.length === 1 && Object.keys(v).every(key => key === 'delegate'),
+      'Use --delegate alone with one explicit project.');
+    const raw = v.delegate === '-' ? readFileSync(0, 'utf8') : v.delegate;
+    check(Buffer.byteLength(raw) <= 65536, 'Keep delegated task JSON under 64 KiB.');
+    let task;
+    try {
+      task = JSON.parse(raw);
+    } catch {
+      throw new Error('Provide one valid JSON task to --delegate.');
+    }
+    return console.log(JSON.stringify(delegateCLI(roots[0], {env, monthly}, task)));
+  }
   check(
     v.approve === undefined ||
       v.run || v.apply ||
@@ -235,8 +253,9 @@ export function main(args = process.argv.slice(2)) {
   check(v['approve-edits'] === undefined || ((v.run || v.rolling) && v.approve && v['approve-edits']),
     'Use --approve-edits with an approved rolling run.');
   const studio = studioDefaults();
-  check(!v['use-project-key'] || v['continuous-usd'] !== undefined || v['preview-continuous-usd'] !== undefined,
-    'Use --use-project-key only with a continuous session or its preview.');
+  check(!v['use-project-key'] || (positionals.length === 1 && !v.workspace &&
+    (v.rolling || v['continuous-usd'] !== undefined || v['preview-continuous-usd'] !== undefined)),
+    'Use --use-project-key only with one explicit rolling or continuous project or its preview.');
   if (v['use-project-key']) studio['saved-keys'] = true;
   const automation = {studio, credentials:studio['saved-keys'] ? credentialStore() : undefined};
   check(
@@ -520,6 +539,7 @@ export function main(args = process.argv.slice(2)) {
       const { editable, references } = fileCatalog(root, config.sources, config.rules);
       const index = buildIndex(references);
       const plan = bind(config, profiles, primary);
+      plan.workerTools = workerToolPicker(plan,loadChecks(root,v.checks));
       if (config.localFirst) {
         const list = [...profiles.values()];
         const view = {
@@ -534,6 +554,7 @@ export function main(args = process.argv.slice(2)) {
           estimateJob(t, readScope(editable, t.files), index, plan, !!v.rehearse);
         return {
           id,
+          workerTools: plan.workerTools(t),
           inputBytes,
           impact,
           tests,

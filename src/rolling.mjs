@@ -214,6 +214,7 @@ export function prepareRolling(m, index, revision = m.state.revision, canary = f
       title: selected[i].title,
       area: selected[i].area,
       files: selected[i].files,
+      workerTools: m.project.workerTools?.(selected[i]),
       profile: j.profile,
       reviewerIds: j.reviewerIds,
       seed: j.seed,

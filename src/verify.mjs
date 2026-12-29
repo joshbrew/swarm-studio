@@ -65,6 +65,7 @@ export function loadChecks(root, file) {
         script,
         covers,
         affects,
+        workerTasks,
         regression = false,
         visual = false,
         gates,
@@ -104,6 +105,11 @@ export function loadChecks(root, file) {
           'Use a list of acceptance criteria for covers.',
         );
         check(typeof visual === 'boolean', 'Use a boolean visual check flag.');
+        if (workerTasks !== undefined) {
+          check(Array.isArray(workerTasks) && workerTasks.length > 0 && workerTasks.length <= 256 &&
+            workerTasks.every(id => typeof id === 'string' && /^[\w-]{1,80}$/.test(id)) &&
+            !visual && !regression && !gates, 'Worker tools require explicit task IDs and plain checks.');
+        }
         const path = resolve(dirname(file), script);
         check(
           typeof name === 'string' &&
@@ -117,6 +123,7 @@ export function loadChecks(root, file) {
           ...(regression ? { regression } : {}),
           ...(covers ? { covers } : {}),
           ...(affects ? { affects } : {}),
+          ...(workerTasks ? { workerTasks } : {}),
           path,
           ...(gates ? { gates } : {}),
           ...(unchanged ? { unchanged } : {}),
@@ -130,7 +137,8 @@ export function checkSnapshot(root, policy) {
   if (!policy) return;
   const files = new Map(policy.inputs.map((f) => [f, regular(join(root, f))]));
   const scripts = policy.scripts.map(
-    ({ name, path, visual, gates, unchanged, affects, covers, regression }) => ({
+    ({ name, path, visual, gates, unchanged, affects, covers, regression, workerTasks }) => ({
+      workerTasks,
       covers,
       regression,
       affects,
@@ -150,6 +158,25 @@ export function checkSnapshot(root, policy) {
     ),
   };
 }
+// A scout can ask for a baseline from the operator's check policy. No model
+// arguments, file paths, stdout or secrets cross this boundary. Candidate
+// and combined checks remain mandatory whether or not the scout asks.
+export async function workerChecks(manager, task, names, index, hash, signal) {
+  check(Array.isArray(names) && names.length <= 3 && new Set(names).size === names.length,
+    'Choose up to three distinct worker tools.');
+  const scripts = manager.checks?.scripts ?? [];
+  const deferred = new Set();
+  for (const name of names) {
+    check(manager.project.workerTools(task)?.includes(name) &&
+      scripts.some(s => s.name === name && s.workerTasks?.includes(task.id)),
+      'Worker tool is not authorized for this task.');
+  }
+  for (const [i,s] of scripts.entries()) if (!names.includes(s.name)) deferred.add(i);
+  if (!names.length) return [];
+  const rows = await runChecks(manager,index,new Map(),hash,signal,false,deferred,false,true);
+  return rows.map(({name,pass,reason}) => ({name,pass,reason}));
+}
+
 export async function verify(
   manager,
   index,
@@ -307,7 +334,7 @@ function readFileSyncSafe(path) {
   );
   return image;
 }
-async function runChecks(manager, index, changes, expected, signal, baseline, deferred, proof = false) {
+async function runChecks(manager, index, changes, expected, signal, baseline, deferred, proof = false, scouting = false) {
   const policy = manager.checks;
   if (!policy) return [];
   const { root, references } = manager;
@@ -395,7 +422,7 @@ async function runChecks(manager, index, changes, expected, signal, baseline, de
       const started = Date.now();
       try {
         const png = join(dir, randomUUID() + '.png');
-        const checkEnv = { ...env, SWARM_STAGE: proof ? 'regression' : baseline ? 'before' : 'after' };
+        const checkEnv = { ...env, SWARM_STAGE: scouting ? 'scout' : proof ? 'regression' : baseline ? 'before' : 'after' };
         if (visual) checkEnv.SWARM_SCREENSHOT = png;
         if (gates) checkEnv.SWARM_METRICS = join(dir, randomUUID() + '.json');
         try {
@@ -451,7 +478,7 @@ async function runChecks(manager, index, changes, expected, signal, baseline, de
               ? 'exit ' + err.code
               : 'execution failed',
         });
-        break;
+        if (!scouting) break;
       }
     }
     return results;

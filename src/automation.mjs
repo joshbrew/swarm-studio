@@ -2,6 +2,8 @@ import { check, fingerprint } from './proposals.mjs';
 import { work } from './execution.mjs';
 import { workspace } from './index.mjs';
 import { queueLocked } from './recovery.mjs';
+import { checkSnapshot } from './verify.mjs';
+import { submitTask, validateDelegation } from './mcp.mjs';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
@@ -20,6 +22,7 @@ export async function replay(m, id) {
     index,
     ids: [id],
     replaying: [...saved.history, saved].map((r) => r.checks),
+    baseline: recording.baseline,
   };
   const entry = { savedBytes: 0 };
   let used = 0;
@@ -34,7 +37,7 @@ export async function replay(m, id) {
   const offline = {
     save() {},
     project: m.project,
-    assignment: (t) => m.assignment(t),
+    assignment: (t) => ({...m.assignment(t),workerTools:recording.workerTools}),
     mask: m.mask,
     lookups: new Map(),
   };
@@ -64,6 +67,33 @@ export async function replay(m, id) {
     checks: 'recorded',
     spentUSD: 0,
   };
+}
+
+// A single queue handoff. Do not open credential stores, load host extensions,
+// start workers or recover an interrupted edit on behalf of a delegate.
+export function delegateCLI(root, { env, monthly, budgetFile }, args) {
+  validateDelegation(args);
+  const open = inspect => workspace([root], { env, monthly, budgetFile, inspect, queueOnly: true });
+  const reader = open(true);
+  try {
+    const manager = reader();
+    if (queueLocked(manager.dir)) return submitTask(manager, args, true);
+    let writer;
+    try {
+      writer = open(false);
+    } catch (error) {
+      // The advisory read and writer acquisition can race another console.
+      if (!queueLocked(manager.dir)) throw error;
+      return submitTask(manager, args, true);
+    }
+    try {
+      return submitTask(writer(), args);
+    } finally {
+      writer.close();
+    }
+  } finally {
+    reader.close();
+  }
 }
 
 export async function headless(root, options, ids, approval) {
@@ -114,6 +144,7 @@ export async function headless(root, options, ids, approval) {
         hard,
         id,
         title: m.task(id).title,
+        workerTools: m.project.workerTools(m.task(id)),
         difficulty,
         reviewerIds,
         profile,
@@ -182,6 +213,7 @@ export async function continuousCLI(root, options, usd, previewOnly = false) {
       catch (error) { if (error.code !== 'ENOENT') throw error; return null; }
     };
     const initial = host.budget(), sources = host.index().hash, config = settings();
+    const checks = checkSnapshot(host.root, host.checks)?.hash;
     check(!initial.held, 'Settle pending charges before continuous work.');
     const eligible = new Set(host.state.tasks.filter(t=>t.status==='queued').map(t=>t.id));
     const batches = [];
@@ -194,7 +226,10 @@ export async function continuousCLI(root, options, usd, previewOnly = false) {
       if (remaining <= 0) return result('session limit');
       const snapshot = host.index();
       if (snapshot.hash !== sources || settings() !== config) return result('sources or settings changed');
-      const {preview} = prepareRolling(host,snapshot,host.state.revision,false,remaining);
+      const {preview,groups} = prepareRolling(host,snapshot,host.state.revision,false,remaining);
+      // Compare the exact check snapshot bound to the next rolling token.
+      // A changed helper or support file must not be silently re-approved.
+      if (groups.some(group => group.checkHash !== checks)) return result('checks changed');
       if (previewOnly) {
         const {token,editApproval,...details} = preview;
         return {...details,limitUSD:limit/1e6,previewOnly:true,applied:false};

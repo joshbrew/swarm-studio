@@ -83,37 +83,52 @@ function tools(queue) {
   }
   return list;
 }
+function validateInput(spec, args) {
+  check(
+    spec && args && typeof args === 'object' && !Array.isArray(args),
+    'Unknown tool or invalid arguments.',
+  );
+  const schema = spec.inputSchema;
+  check(
+    schema.required.every((k) => Object.hasOwn(args, k)) &&
+      Object.entries(args).every(([k, v]) => {
+        if (!Object.hasOwn(schema.properties, k)) return false;
+        const rule = schema.properties[k];
+        if (rule.type === 'boolean') return typeof v === 'boolean';
+        if (rule.type === 'string') return typeof v === 'string';
+        if (rule.type === 'array')
+          return Array.isArray(v) && v.length >= rule.minItems && v.length <= rule.maxItems &&
+            v.every((s) => typeof s === 'string');
+        return (rule.type === 'number' ? Number.isFinite(v) : Number.isSafeInteger(v)) &&
+          v >= rule.minimum && (rule.maximum === undefined || v <= rule.maximum);
+      }),
+    'Invalid tool arguments.',
+  );
+}
+
+export function validateDelegation(args) {
+  validateInput(tools(true).find(t => t.name === 'queue_task'), args);
+  check(!Object.hasOwn(args, 'project'), 'Specify the project only on the command line.');
+}
+
+// Both transports add new work only. A draft never runs the save command.
+export function submitTask(manager, args, draft = false) {
+  const task = { ...args, title: args.title.trim(), brief: args.brief.trim() };
+  check(
+    !manager.state.tasks.some(t => t.title === task.title && t.brief === task.brief),
+    'Task already queued.',
+  );
+  if (draft) return { id: propose(manager, task).id, status: 'draft' };
+  manager.command('save', task);
+  return { id: manager.state.tasks.at(-1).id, status: 'queued' };
+}
+
 export function bridge(roots, options, queue = false) {
   const catalog = tools(queue);
   let initialized = false,
     ready = false;
   function call(name, args) {
-    const spec = catalog.find((t) => t.name === name);
-    check(
-      spec && args && typeof args === 'object' && !Array.isArray(args),
-      'Unknown tool or invalid arguments.',
-    );
-    const schema = spec.inputSchema;
-    check(
-      schema.required.every((k) => Object.hasOwn(args, k)) &&
-        Object.entries(args).every(([k, v]) => {
-          if (!Object.hasOwn(schema.properties, k)) return false;
-          const rule = schema.properties[k];
-          return rule.type === 'boolean'
-            ? typeof v === 'boolean'
-            : rule === ids
-              ? Array.isArray(v) &&
-                v.length >= 1 &&
-                v.length <= 32 &&
-                v.every((s) => typeof s === 'string')
-              : rule === string
-                ? typeof v === 'string'
-                : rule.type === 'number'
-                  ? Number.isFinite(v) && v >= 0.01
-                  : Number.isSafeInteger(v) && v >= 0;
-        }),
-      'Invalid tool arguments.',
-    );
+    validateInput(catalog.find((t) => t.name === name), args);
     const get = workspace(roots, { ...options, inspect: true });
     if (name === 'projects')
       return get.managers.map((m) => ({
@@ -206,13 +221,7 @@ export function bridge(roots, options, queue = false) {
       case 'queue_task': {
         const session = workspace([m.root], { ...options, inspect: false, queueOnly: true });
         try {
-          const writer = session();
-          check(
-            !writer.state.tasks.some((t) => t.title === args.title && t.brief === args.brief),
-            'Task already queued.',
-          );
-          writer.command('save', args);
-          return { id: writer.state.tasks.at(-1).id, status: 'queued' };
+          return submitTask(session(), args);
         } finally {
           session.close();
         }

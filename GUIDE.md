@@ -158,6 +158,18 @@ Git must be available. Scripts run sequentially from a disposable detached workt
 
 **A worktree isolates edits only.** Local checks can run untrusted code with your operating system permissions and network access. Review the scripts and their inputs. Use a disposable VM or container for untrusted projects. Leave checks off until approved.
 
+### Worker-requested tools
+
+Add `"workerTasks":["task-id","another-id"]` to a trusted script entry to let those workers request it while scouting. Omit it for an operator-only check. A worker with search access can request up to three distinct names allowed by the policy and provider profiles. It cannot supply commands, arguments or paths. The selected scripts run with `SWARM_STAGE=scout` against the unedited snapshot. Only name, pass/fail and exit status go back to the worker; replay uses recorded results. Candidate and combined checks still run independently. Enabling a tool can add a scout request to a task that previously needed no search. Review the updated reservation and `workerTools` in the preview.
+
+For example, from the Khepri game directory in a sibling checkout layout:
+
+```sh
+node ../../swarm-studio/bin/cli.mjs . --rolling --use-project-key --checks ../../swarm-studio/example/khepri-tools/policy.json
+```
+
+This previews a batch without spending. The optional key flag uses saved credentials only for the named project and invocation. The example requires a trusted, installed Tinybuild checkout beside Studio. It bundles only indexed modules in memory, externalizes unresolved imports and never runs the game. A pass is a partial static check, not a gameplay test or a full build.
+
 ### Regression limits
 
 Add `"gates":{"bundleBytes":{"growth":1},"accessibilityViolations":{"growth":0},"renderMs":{"max":300}}` to a trusted script entry. Growth is a percentage of baseline. Use max for an absolute ceiling. Both limits can apply. The script measures the project and writes a small JSON object of nonnegative numbers to `process.env.SWARM_METRICS`. Example output is `{"bundleBytes":24000,"accessibilityViolations":0,"renderMs":187}`. Missing metrics or an exceeded limit block approval. Scripts must measure the actual project. The package includes no browser, accessibility scanner or benchmark service.
@@ -362,6 +374,16 @@ Unversioned project settings remain supported. `--migrate` previews a move to `"
 - **Local models** Use `--offline`, `SWARM_OFFLINE=1` or `"offline":true` for zero-rate profiles on 127.0.0.1 or [::1] only. This excludes host extensions and external checks. The local model server controls its own network behavior. Inspect `--presets` before copying provider and reviewer settings into another project. It omits credentials and tasks.
 - **Evidence** Use `--project-benchmark` for local first and repeat indexing times, snapshot and queue fingerprints and a suggested reservation. Use `--readiness` to check unfinished or skipped work, evidence, stale changes and held charges before manual release review. Neither command invokes a model.
 - **Browser checks** In a trusted Playwright check, import `tracePage` from the package and call `await tracePage(page, { widths: [390, 1280], steps: { openCart: async page => page.getByText('Cart').click() } })`. Supply `reset` for repeatable state and optional `analyze` for a numeric violation count. Use returned events and metrics or the configured SWARM_METRICS file for interaction timings, overflow, missing names and missing image descriptions. These signals cover only the states exercised.
+
+## Offload a task as you work
+
+Use `swarm-studio PROJECT --delegate -` with a single JSON object on stdin. For example, in PowerShell:
+
+```powershell
+@{ title = 'Show brake jets'; brief = 'Match the visible jets to counterthrust, including lateral braking.'; phase = 'flight'; files = @('src/jets.js'); acceptance = @('No thrust at idle') } | ConvertTo-Json -Compress | swarm-studio.cmd . --delegate -
+```
+
+Use a configured phase ID and editable file aliases. The fields match MCP `queue_task`, without a project selector. You can also pass the JSON as one argument; prefer stdin for private briefs. With an idle project you get a queued task ID. With an active writer you get an assistant draft for review. Neither changes a running batch, contacts a provider nor authorizes spending. Add the new task ID to a trusted script's `workerTasks` before previewing if that worker should be able to request it.
 
 ## Rolling queues
 
