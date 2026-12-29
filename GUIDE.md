@@ -389,6 +389,15 @@ Use a configured phase ID and editable file aliases. The fields match MCP `queue
 
 ## Rolling queues
 
+For one approval covering multiple **fixed** batches, use `swarm-studio . --series-usd 20`.
+This free preview lists up to 32 consecutive batches of ready work, within the given session ceiling
+and the normal per-run, review, team and project limits. It assumes every earlier batch uses its full
+reservation and waits for review. Check each assignment, provider, file scope and check policy.
+Only after approval, repeat with the same options plus `--approve TOKEN --confirm-usd TOTAL`
+using the preview's token and six-decimal confirmUSD. Use `--use-project-key` for both calls if needed.
+The series stops on a changed plan or incomplete batch, never substitutes new work for savings, and
+does not apply edits or unlock dependencies. Review the outputs separately, then preview again.
+
 For an operator at the terminal, a bounded foreground session can refill rolling batches without interactive prompts. Run from the target project:
 
 ```sh

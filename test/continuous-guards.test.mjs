@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { continuousCLI } from '../src/automation.mjs';
+import { continuousCLI, seriesCLI } from '../src/automation.mjs';
 
 function fixture(t, count) {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'continuous-guards-')));
@@ -39,6 +39,38 @@ function mock(onReview) {
     return response({ decision: onReview(), summary: 'Mock combined review' });
   };
 }
+
+test('a series binds all batches and their total, never applies or repeats work', async t=>{
+  const {root,configure} = fixture(t,3);
+  let calls = 0;
+  const options = {worker:mock(()=>{ calls++; return 'approve'; })};
+  const full = await seriesCLI(root,options,'8');
+  const one = await seriesCLI(root,options,'8');
+  assert.equal(full.token,one.token);
+  const cap = full.batches[0].assignments[0].reserveUSD + full.batches[0].combinedReviewUSD;
+  configure(cap);
+  const plan = await seriesCLI(root,options,'8');
+  assert.equal(plan.batches.length,3);
+  assert.equal(calls,0);
+  const run = await seriesCLI(root,{...options,confirmUSD:plan.confirmUSD},'8',plan.token);
+  assert.equal(run.reason,'series complete');
+  assert.equal(run.applied,false);
+  assert.equal(calls,3);
+  assert.deepEqual(run.batches.map(b=>b.ids),[['t0'],['t1'],['t2']]);
+});
+
+test('a series rejects stale files and incorrect confirmation before any paid call', async t=>{
+  for (const stale of [true,false]) {
+    const {root} = fixture(t,2);
+    let calls = 0;
+    const options = {worker:async()=>{calls++;throw Error('unexpected work');}};
+    const plan = await seriesCLI(root,options,'8');
+    if (stale) writeFileSync(join(root,'src/item1.js'),'// changed');
+    await assert.rejects(seriesCLI(root,{...options,confirmUSD:stale?plan.confirmUSD:'0'},'8',plan.token),
+      /Preview the exact series/);
+    assert.equal(calls,0);
+  }
+});
 
 test('continuous stops before the next group after a failed combined review', async t => {
   const { root } = fixture(t, 5);

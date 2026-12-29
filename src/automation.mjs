@@ -191,9 +191,51 @@ export async function headless(root, options, ids, approval) {
 import { prepareRolling, rollingStatus } from './rolling.mjs';
 import { windowEnd } from './rollout.mjs';
 
+// Plan only disjoint, already-ready work. In the projection, earlier workers
+// consume their full reservations and occupy review slots, never unlock tasks.
+function planSeries(host, index, revision, limit) {
+  const shadow = Object.create(host);
+  const tasks = host.state.tasks.map(t => ({ ...t }));
+  const ledger = host.state.ledger.slice();
+  shadow.state = { ...host.state, tasks, ledger };
+  const month = host.budget().month;
+  const batches = [], signatures = [];
+  const ceiling = Math.min(limit, host.sharedLeft() ?? Infinity);
+  let reserved = 0;
+  while (reserved < ceiling && batches.length < 32) {
+    const { preview, groups, amount } = prepareRolling(shadow, index, revision, false, ceiling - reserved);
+    if (!preview.count) break;
+    const { token, editApproval, ...details } = preview;
+    signatures.push(token);
+    batches.push(details);
+    reserved += amount;
+    for (const group of groups) {
+      for (const [i, task] of group.tasks.entries()) {
+        task.status = 'review';
+        ledger.push({ task: task.id, files: task.files, area: task.area, month, held: false,
+          amount: group.jobs[i].amount, outcome: 'review' });
+      }
+      if (group.final) ledger.push({ participants: group.tasks.map(t => t.id),
+        month, held: false, amount: group.final, outcome: 'review' });
+    }
+  }
+  const token = fingerprint(JSON.stringify(['series-v1', revision, limit, signatures]));
+  return { signatures, revision, view: { token, batches, limitUSD: limit / 1e6,
+    reserveUSD: reserved / 1e6, confirmUSD: (reserved / 1e6).toFixed(6), applied: false } };
+}
+
+export async function seriesCLI(root, options, usd, approval) {
+  if (approval !== undefined) {
+    const plan = await seriesCLI(root, options, usd);
+    check(plan.batches.length && approval === plan.token && options.confirmUSD === plan.confirmUSD,
+      'Preview the exact series and confirm its total.');
+  }
+  return continuousCLI(root, options, usd, approval === undefined, { approval });
+}
+
 // A foreground operator can authorize a finite set of work by budget
 // instead of confirming each reservation. This is never a project setting.
-export async function continuousCLI(root, options, usd, previewOnly = false) {
+export async function continuousCLI(root, options, usd, previewOnly = false, series = null) {
   const limit = Math.round(Number(usd) * 1e6);
   check(typeof usd === 'string' && /^\d+(?:\.\d{1,6})?$/.test(usd) &&
     Number.isSafeInteger(limit) && limit > 0, 'Specify a positive USD limit (up to six decimals).');
@@ -215,18 +257,31 @@ export async function continuousCLI(root, options, usd, previewOnly = false) {
     const initial = host.budget(), sources = host.index().hash, config = settings();
     const checks = checkSnapshot(host.root, host.checks)?.hash;
     check(!initial.held, 'Settle pending charges before continuous work.');
+    const schedule = series && planSeries(host, host.index(), host.state.revision + (previewOnly ? 1 : 0), limit);
+    if (schedule) {
+      if (previewOnly) return schedule.view;
+      check(schedule.signatures.length && series.approval === schedule.view.token &&
+        options.confirmUSD === schedule.view.confirmUSD, 'Preview the exact series and confirm its total.');
+    }
     const eligible = new Set(host.state.tasks.filter(t=>t.status==='queued').map(t=>t.id));
     const batches = [];
     const result = (reason,blocked) => ({reason,blocked,limitUSD:limit/1e6,batches,
       applied:false,budget:host.budget()});
     while (!stopped) {
+      if (schedule && batches.length === schedule.signatures.length) return result('series complete');
       const budget = host.budget();
       if (budget.month !== initial.month || budget.held) return result('billing boundary');
       const remaining = limit - (budget.used-initial.used);
       if (remaining <= 0) return result('session limit');
       const snapshot = host.index();
       if (snapshot.hash !== sources || settings() !== config) return result('sources or settings changed');
-      const {preview,groups} = prepareRolling(host,snapshot,host.state.revision,false,remaining);
+      const expected = schedule?.view.batches[batches.length];
+      const ceiling = expected ? Math.min(remaining, Math.round(expected.reserveUSD * 1e6)) : remaining;
+      // Compare against the original approved plan at its starting revision.
+      // Execution still uses the current revision and all normal rolling guards.
+      if (schedule && prepareRolling(host, snapshot, schedule.revision, false, ceiling).preview.token !==
+          schedule.signatures[batches.length]) return result('series changed');
+      const {preview,groups} = prepareRolling(host,snapshot,host.state.revision,false,ceiling);
       // Compare the exact check snapshot bound to the next rolling token.
       // A changed helper or support file must not be silently re-approved.
       if (groups.some(group => group.checkHash !== checks)) return result('checks changed');
@@ -238,7 +293,7 @@ export async function continuousCLI(root, options, usd, previewOnly = false) {
       const ids = preview.assignments.map(a=>a.id);
       check(ids.every(id=>eligible.has(id)), 'Queue changed during continuous work.');
       for(const id of ids) eligible.delete(id);
-      host.startRolling(preview.token,false,preview.confirmUSD,undefined,remaining);
+      host.startRolling(preview.token,false,preview.confirmUSD,undefined,ceiling);
       await host.finished;
       const status = rollingStatus(host);
       batches.push({ids,counts:status.counts,reservedUSD:preview.reserveUSD});
