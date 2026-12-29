@@ -28,7 +28,7 @@ import { connectLimits, taskBook } from './limits.mjs';
 import { retention } from './retention.mjs';
 import { difficulty, optimize, architecture, recipes } from './advisor.mjs';
 import { dispatchBatch, fuse, unmerge, discover } from './coordination.mjs';
-import { revalidate, rebase, anchors } from './revalidate.mjs';
+import { revalidate, rebase, anchors, recoverIncomplete } from './revalidate.mjs';
 import { branch } from './branch.mjs';
 import { plugins } from './assurance.mjs';
 import { evidence, remember, lessonsFor, recommend, specialist, specialists } from './learning.mjs';
@@ -55,6 +55,7 @@ import {
   redactor,
   scoped,
   impact,
+  isolatedFromFailures,
   inputStamp,
   searchable,
   recipients,
@@ -1090,16 +1091,7 @@ export class Manager {
     if (!run.stopping && this.project.recoverIndependent && tasks.some((t) => t.status !== 'checking')) {
       const eligible = tasks.filter((t) => t.status === 'checking');
       const failed = tasks.filter((t) => t.status !== 'checking');
-      const isolated = eligible.every((t) =>
-        failed.every(
-          (f) =>
-            ![...t.files, ...(t.references || [])].some((x) => f.files.includes(x)) &&
-            !impact(run.index, t.files).callers.some((x) => f.files.includes(x)) &&
-            !impact(run.index, f.files).callers.some((x) => t.files.includes(x)) &&
-            impact(run.index, t.files).count <= 24 &&
-            impact(run.index, f.files).count <= 24,
-        ),
-      );
+      const isolated = isolatedFromFailures(run.index, eligible, failed);
       if (
         eligible.length &&
         isolated &&
@@ -1575,6 +1567,7 @@ export class Manager {
     if (action === 'rebase') return rebase(this, data);
     if (action === 'rebaseGroup') return revalidate(this, data.id, false, data);
     if (action === 'revalidate') return revalidate(this, data.id);
+    if (action === 'recoverIncomplete') return recoverIncomplete(this, data.id);
     if (action === 'holdAndRecheck') return revalidate(this, data.id, true);
     if (action === 'gitPreview' || action === 'gitCommit')
       return branch(this, data, action === 'gitCommit');

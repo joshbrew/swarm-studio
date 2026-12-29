@@ -140,6 +140,18 @@ function reach(paths, graph) {
   for (const p of seen) for (const v of graph.get(p) || []) seen.add(v);
   return [...seen];
 }
+// A recovery decision needs every transitive edge, not the impact report's
+// first page. Traverse each direction once even for a large failed group.
+export function isolatedFromFailures(index, eligible, failed) {
+  const { forward, reverse } = dependencies(index);
+  const files = failed.flatMap(t => t.files);
+  const failedFiles = new Set(files);
+  const connected = new Set([...reach(files, forward), ...reach(files, reverse)]);
+  return eligible.every(t =>
+    !t.files.some(file => connected.has(file)) &&
+    !(t.references || []).some(file => failedFiles.has(file)),
+  );
+}
 export function impact(index, files) {
   const { reverse } = dependencies(index);
   const isTest = (f) => /(?:^|[./_-])(?:specs?|tests?|__tests__)(?:[./_-]|$)/i.test(f);

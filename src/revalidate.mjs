@@ -1,16 +1,55 @@
 import { check, validate, snapshot, atomic } from './proposals.mjs';
-import { inputStamp } from './scope.mjs';
+import { inputStamp, isolatedFromFailures } from './scope.mjs';
 import { linkCheck, checkSnapshot, verify } from './verify.mjs';
 import { regression } from './assurance.mjs';
 import { consistencyChecks } from './planning.mjs';
 import { integrate } from './execution.mjs';
 
 // Reuse paid reviews only for unchanged inputs. Never regenerate or apply edits here.
-export async function revalidate(m, id, holdOne = false, rebaseRequest = null) {
+export function revalidate(m, id, holdOne = false, rebaseRequest = null) {
+  return recheck(m, id, holdOne, rebaseRequest);
+}
+
+// A previous worker process may have stopped before combined checks. Only
+// recover complete, individually passing sets; never override a review or
+// select a subset of a combined verdict. No new model calls or applied edits.
+export async function recoverIncomplete(m, id) {
+  const batch = m.task(id).batch;
+  const reason = 'Review the incomplete batch and requeue.';
+  check(m.project.recoverIndependent && !m.project.finalReviewer && !m.project.finalProfile &&
+    !m.budget().held && batch?.passed === false && batch.reason === reason &&
+    !batch.result && !batch.checks.length && batch.ids.includes(id),
+    'Requires an incomplete batch without a combined verdict or open reservations.');
+  const members = batch.ids.map(key => m.task(key));
+  const eligible = members.filter(t => t.batch?.id === batch.id);
+  const failed = members.filter(t => !eligible.includes(t));
+  const index = m.index();
+  for (const t of members) {
+    const row = m.state.ledger.find(r => r.id === t.attempt);
+    check(row?.batch === batch.id && row.task === t.id && row.outcome === t.status &&
+      !t.held && !t.integrated && ['changes', 'failed'].includes(t.status),
+      'The original batch changed. Request fresh review.');
+    if (!eligible.includes(t)) continue;
+    const a = m.readArtifact(t.attempt);
+    check(t.status === 'changes' && t.note === reason && t.batch.reason === reason &&
+      !t.batch.passed && !t.batch.result && !t.batch.checks.length &&
+      JSON.stringify(t.batch.ids) === JSON.stringify(batch.ids) &&
+      !a.stalled && a.reports.every(r => r.decision === 'approve') &&
+      a.checks.length === m.checkCount && a.checks.every(c => c.pass && !c.deferred) &&
+      a.contextStamp === inputStamp(index, [...t.files, ...(row.references || [])]) &&
+      (!m.checkCount || a.indexHash === index.hash),
+      'Requires passing individual reviews and unchanged inputs.');
+  }
+  check(failed.length && isolatedFromFailures(index, eligible, failed),
+    'The proposals depend on an unsuccessful task.');
+  return recheck(m, id, false, null, eligible);
+}
+
+async function recheck(m, id, holdOne, rebaseRequest, recovery = null) {
   const subject = m.task(id);
-  const group = m.group(subject);
+  const group = recovery ?? m.group(subject);
   check(
-    group.every((t) => t.status === 'review'),
+    recovery || group.every((t) => t.status === 'review'),
     'Only approved proposals awaiting local review can be rechecked.',
   );
   // Never transfer a paid combined verdict to a different set of proposals.
@@ -88,10 +127,10 @@ export async function revalidate(m, id, holdOne = false, rebaseRequest = null) {
     }
     const combined = await integrate(m, { ids: tasks.map((t) => t.id), index, checkHash }, controller);
     check(combined.passed, 'Combined checks failed.');
-    if (rebaseRequest)
+    if (rebaseRequest || recovery)
       check(!combined.checks.some(c => c.deferred) && queue.every(({t, saved}) =>
         JSON.stringify(snapshot(m.scope(t))) === JSON.stringify(saved.hashes)),
-        'Incomplete checks or changed inputs during group rebase.');
+        'Incomplete checks or changed inputs during group recheck.');
     check(
       m.index().hash === index.hash && checkSnapshot(m.root, m.checks)?.hash === checkHash,
       'Files changed during verification. Check again.',
@@ -107,6 +146,14 @@ export async function revalidate(m, id, holdOne = false, rebaseRequest = null) {
       if (t.batch) {
         t.batch.checks = combined.checks;
         if (holdOne) t.batch.ids = ids;
+      }
+      if (recovery) {
+        t.batch = { id: t.batch.id, ids, ...combined };
+        t.status = 'review';
+        m.outcome(t, 'review');
+        row.combined = { passed: true, recovered: true, checks: combined.checks.map(
+          ({ name, pass, ms }) => ({ name, pass, ms })) };
+        markEvidence(row, coverage(t, m.checks, saved.checks, combined.checks));
       }
       delete t.recheckPending;
       t.note = rebaseRequest ? 'Rebased locally. Review surrounding changes before applying.' :

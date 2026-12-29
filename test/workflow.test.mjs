@@ -1886,6 +1886,8 @@ test('simple budget · rebase only exact anchors, rerun checks and leave files p
 });
 test('simple budget · independent work survives a refused proposal', async (t) => {
   const root = setup(t, { ...opts, recoverIndependent: true, sharedSymbols: ['name'] });
+  for (let i = 0; i < 30; i++)
+    writeFileSync(join(root, 'src', 'consumer' + i + '.js'), "import './a.js';\n");
   const m = new Manager(root, {
     worker: async (_, body) =>
       body.text.format.name === 'swarm_edits' && JSON.parse(body.input).files[0].file === 'src/b.js'
@@ -1898,6 +1900,53 @@ test('simple budget · independent work survives a refused proposal', async (t) 
   m.command('apply', { id: 'a' });
   assert.equal(readFileSync(join(root, 'src/b.js'), 'utf8'), text);
   m.close();
+});
+test('incomplete batches recover passing proposals for review only, without spending', async t => {
+  const root = setup(t, { ...opts, sharedSymbols: ['name'] });
+  let calls = 0;
+  const m = new Manager(root, {
+    worker: async (_, body) => {
+      calls++;
+      return body.text.format.name === 'swarm_edits' && JSON.parse(body.input).files[0].file === 'src/b.js'
+        ? response({ edits: [{ file: 'foreign' }] })
+        : simulate(body);
+    },
+  });
+  t.after(() => m.close());
+  await launch(m, ['a', 'b']);
+  const paidCalls = calls;
+  const recover = id => m.command('recoverIncomplete', { id });
+  assert.equal(m.task('a').status, 'changes');
+  await assert.rejects(recover('a'), /incomplete batch/);
+  m.project.recoverIndependent = true;
+  await assert.rejects(recover('b'), /incomplete batch/);
+  const file = join(root, 'src/a.js');
+  writeFileSync(file, text + '// stale');
+  await assert.rejects(recover('a'), /unchanged inputs/);
+  assert.equal(m.task('a').status, 'changes');
+  writeFileSync(file, text);
+  assert.deepEqual(await recover('a'), { ids: ['a'], spentUSD: 0 });
+  assert.equal(m.task('a').status, 'review');
+  assert.equal(m.task('b').status, 'failed');
+  assert.equal(readFileSync(file, 'utf8'), text);
+  await assert.rejects(recover('a'), /incomplete batch/);
+  assert.equal(calls, paidCalls);
+  m.command('apply', { id: 'a' });
+  assert.match(readFileSync(file, 'utf8'), /new/);
+});
+test('independent recovery checks dependencies beyond the impact display limit', async () => {
+  const { impact, isolatedFromFailures } = await import('../src/scope.mjs');
+  const sources = new Map([['a.js', text], ['b.js', text]]);
+  for (let i = 0; i < 30; i++) sources.set('c' + i + '.js', "import './a.js';");
+  sources.set('deep.js', "import './c29.js';");
+  const index = { sources };
+  const a = { files: ['a.js'] }, b = { files: ['b.js'] }, deep = { files: ['deep.js'] };
+  assert.equal(impact(index, a.files).count, 31);
+  assert.ok(!impact(index, a.files).callers.includes('deep.js'));
+  assert.equal(isolatedFromFailures(index, [a], [b]), true);
+  assert.equal(isolatedFromFailures(index, [a], [deep]), false);
+  assert.equal(isolatedFromFailures(index, [deep], [b, a]), false);
+  assert.equal(isolatedFromFailures(index, [{ ...b, references: a.files }], [a]), false);
 });
 test('simple budget · review signals separate evidence, instruction reuse and risks', (t) => {
   assert.ok(gaps({ ...jobs[0], title: 'Mobile button' }).length >= 3);
